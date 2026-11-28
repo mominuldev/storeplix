@@ -1,16 +1,19 @@
 import { Card } from '@storeplix/ui';
-import { Route, Routes } from 'react-router';
+import type { PlatformPermission } from '@storeplix/types';
+import { lazy, Suspense } from 'react';
+import { Outlet, Route, Routes } from 'react-router';
 import { RevenuePage } from './analytics/RevenuePage';
 import { AuditLogPage } from './audit/AuditLogPage';
 import { GuestRoute, ProtectedRoute } from './auth/ProtectedRoute';
 import { BillingPage } from './billing/BillingPage';
-import { Empty } from './components/States';
+import { Empty, LoadingRows } from './components/States';
 import { DomainsPage } from './domains/DomainsPage';
 import { HelpArticleEditorPage } from './help-articles/HelpArticleEditorPage';
 import { HelpArticlesPage } from './help-articles/HelpArticlesPage';
 import { ImpersonationsPage } from './impersonations/ImpersonationsPage';
 import { AppShell } from './layout/AppShell';
 import { PageHeader } from './layout/PageHeader';
+import { useCan } from './lib/permissions';
 import { MerchantDetailPage } from './merchants/MerchantDetailPage';
 import { MerchantsPage } from './merchants/MerchantsPage';
 import { AcceptInvitePage } from './pages/AcceptInvitePage';
@@ -29,6 +32,31 @@ function NotFound() {
         <Empty title="This page doesn’t exist" description="Use the navigation or the search above to find a shop, domain or invoice." />
       </Card>
     </>
+  );
+}
+
+// PHASE-9A §9: observability screens are lazy chunks under src/health/**.
+const IntegrationHealthPage = lazy(() => import('./health/IntegrationHealthPage').then((m) => ({ default: m.IntegrationHealthPage })));
+const IncidentsPage = lazy(() => import('./health/IncidentsPage').then((m) => ({ default: m.IncidentsPage })));
+const IncidentDetailPage = lazy(() => import('./health/IncidentDetailPage').then((m) => ({ default: m.IncidentDetailPage })));
+
+/** Route gate: without the permission the page says so instead of rendering (the API answers 403 anyway). */
+function RequirePermission({ permission, title }: { permission: PlatformPermission; title: string }) {
+  const can = useCan();
+  if (!can(permission)) {
+    return (
+      <>
+        <PageHeader title={title} />
+        <Card>
+          <Empty title={`You don’t have access to ${title.toLowerCase()}`} description="Ask a super admin for the “View system health” permission." />
+        </Card>
+      </>
+    );
+  }
+  return (
+    <Suspense fallback={<LoadingRows label={`Loading ${title.toLowerCase()}`} />}>
+      <Outlet />
+    </Suspense>
   );
 }
 
@@ -55,6 +83,12 @@ export function AppRoutes() {
           <Route path="/help-articles" element={<HelpArticlesPage />} />
           <Route path="/help-articles/new" element={<HelpArticlesPage startNew />} />
           <Route path="/help-articles/:id" element={<HelpArticleEditorPage />} />
+          {/* PHASE-9A §9: integration health and incidents (`view_system_health`; actions need `manage_incidents`). */}
+          <Route element={<RequirePermission permission="view_system_health" title="Integration health" />}>
+            <Route path="/integration-health" element={<IntegrationHealthPage />} />
+            <Route path="/integration-health/incidents" element={<IncidentsPage />} />
+            <Route path="/integration-health/incidents/:id" element={<IncidentDetailPage />} />
+          </Route>
           <Route path="/impersonations" element={<ImpersonationsPage />} />
           <Route path="/team" element={<TeamPage />} />
           <Route path="/audit-log" element={<AuditLogPage />} />

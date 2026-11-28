@@ -47,10 +47,13 @@ export const grants: Record<PlatformRole, PlatformPermission[]> = {
     'manage_settings',
     'manage_help_content',
     'manage_support',
+    'view_system_health',
+    'manage_incidents',
   ],
-  billing: ['view_merchants', 'manage_billing', 'view_analytics', 'manage_support'],
-  support: ['view_merchants', 'impersonate', 'manage_domains', 'manage_help_content', 'manage_support'],
-  read_only: ['view_merchants', 'view_analytics'],
+  // PHASE-9A §2 (P9A-30): `view_system_health` for every role, `manage_incidents` for super_admin and support.
+  billing: ['view_merchants', 'manage_billing', 'view_analytics', 'manage_support', 'view_system_health'],
+  support: ['view_merchants', 'impersonate', 'manage_domains', 'manage_help_content', 'manage_support', 'view_system_health', 'manage_incidents'],
+  read_only: ['view_merchants', 'view_analytics', 'view_system_health'],
 };
 
 export function adminSession(
@@ -109,7 +112,8 @@ export function mockApi(handlers: Handler[] = [], { session = adminSession() as 
       if (res) return res;
     }
     if (url.pathname === '/sanctum/csrf-cookie') return new Response(null, { status: 204 });
-    if (url.pathname.endsWith('/health'))
+    // Liveness only (`/admin/health` is the PHASE-9A overview and falls through to the 404 below unless a test mocks it).
+    if (url.pathname === '/api/v1/health')
       return jsonResponse(200, {
         data: {
           status: 'ok',

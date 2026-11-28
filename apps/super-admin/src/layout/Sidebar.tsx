@@ -1,8 +1,10 @@
+import { healthStatusLine } from '@storeplix/types';
 import { cn, Logo } from '@storeplix/ui';
 import { LogOut } from 'lucide-react';
 import { NavLink } from 'react-router';
 import { useAuth } from '../auth/AuthProvider';
-import { useHealth } from '../lib/health';
+import { healthDot, statusLineTone } from '../health/format';
+import { useHealthSummary } from '../health/queries';
 import { roleLabel, useCan } from '../lib/permissions';
 import { usePendingSenderIdCount } from '../sms/queries';
 import { useSupportWaitingCount } from '../support/queries';
@@ -28,15 +30,19 @@ function initials(name: string | undefined) {
 export function Sidebar({ open, onNavigate }: { open: boolean; onNavigate: () => void }) {
   const { user, logout } = useAuth();
   const can = useCan();
-  const health = useHealth();
+  const health = useHealthSummary();
   const pendingSenderIds = usePendingSenderIdCount(can('manage_domains'));
   const supportWaiting = useSupportWaitingCount(can('manage_support'));
-  const badges = { sender_ids_pending: pendingSenderIds, support_waiting: supportWaiting };
-  const status = health.isPending
-    ? { dot: 'bg-text-muted', label: 'Production · checking status' }
-    : health.isError
-    ? { dot: 'bg-danger', label: 'Production · API unreachable' }
-    : { dot: 'bg-success', label: 'Production · all systems normal' };
+  const badges = {
+    sender_ids_pending: pendingSenderIds,
+    support_waiting: supportWaiting,
+    open_incidents: health.data?.open_incidents_count,
+  };
+  // PHASE-9A §9 / Figma 2154:11498: live from the health summary (worst state wins; stale or unavailable = unknown).
+  const status =
+    health.enabled && health.isPending
+      ? { dot: 'bg-text-muted', label: 'Production · checking status' }
+      : { dot: healthDot[statusLineTone(health.data)], label: healthStatusLine(health.data) };
   return (
     <aside
       aria-label="Platform navigation"
@@ -49,10 +55,14 @@ export function Sidebar({ open, onNavigate }: { open: boolean; onNavigate: () =>
         <Logo tone="inverse" height={28} />
         <span className="text-caption text-text-muted">Platform admin</span>
       </div>
-      <p role="status" className="flex items-center gap-2 rounded-md bg-white/6 px-3 py-2">
-        <span aria-hidden className={cn('size-2 shrink-0 rounded-full', status.dot)} />
+      <NavLink
+        to="/integration-health"
+        onClick={onNavigate}
+        className="flex items-center gap-2 rounded-md bg-white/6 px-3 py-2 outline-none hover:bg-white/10 focus-visible:shadow-focus"
+      >
+        <span aria-hidden data-testid="health-dot" className={cn('size-2 shrink-0 rounded-full', status.dot)} />
         <span className="truncate text-caption font-medium text-text-inverse/85">{status.label}</span>
-      </p>
+      </NavLink>
       <div aria-hidden className="h-2.5 shrink-0" />
       <nav className="flex flex-col gap-0.5">
         {navGroups.map((group) => (
@@ -78,8 +88,15 @@ export function Sidebar({ open, onNavigate }: { open: boolean; onNavigate: () =>
                       <Icon className={cn('size-[18px] shrink-0', !isActive && 'opacity-60')} strokeWidth={2.25} aria-hidden />
                       <span className={cn('min-w-0 flex-1 truncate', !isActive && 'opacity-72')}>{item.label}</span>
                       {item.badge && !!badges[item.badge] && (
-                        <span className="shrink-0 rounded-full bg-brand-600 px-[7px] py-px text-caption font-medium text-text-inverse tabular-nums">
-                          <span className="sr-only">{item.badge === 'support_waiting' ? ', waiting ' : ', pending '}</span>
+                        <span
+                          className={cn(
+                            'shrink-0 rounded-full px-[7px] py-px text-caption font-medium text-text-inverse tabular-nums',
+                            item.badge === 'open_incidents' ? 'bg-accent-500' : 'bg-brand-600',
+                          )}
+                        >
+                          <span className="sr-only">
+                            {item.badge === 'support_waiting' ? ', waiting ' : item.badge === 'open_incidents' ? ', open incidents ' : ', pending '}
+                          </span>
                           {badges[item.badge]!.toLocaleString('en-IN')}
                         </span>
                       )}

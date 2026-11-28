@@ -1,12 +1,13 @@
 import type { AdminTenantSummary } from '@storeplix/types';
 import { Button } from '@storeplix/ui';
 import { KeyRound, Menu, ShieldAlert } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Outlet, useLocation } from 'react-router';
 import { useAuth } from '../auth/AuthProvider';
 import { PageErrorBoundary } from '../components/PageErrorBoundary';
 import { ShopPickerDialog } from '../components/ShopPickerDialog';
 import { useCan } from '../lib/permissions';
+import { setSentryUser } from '../lib/sentry';
 import { PlatformSmsBanner } from '../settings/sms/PlatformSmsBanner';
 import { ImpersonateDialog } from '../merchants/ImpersonateDialog';
 import { GlobalSearch } from './GlobalSearch';
@@ -19,6 +20,9 @@ export function AppShell() {
   const [open, setOpen] = useState(false);
   const { pathname } = useLocation();
   const { user, environment, security } = useAuth();
+  // PHASE-9A §3.4: Sentry user = staff id only.
+  const userId = user?.id ?? null;
+  useEffect(() => setSentryUser(userId), [userId]);
   const can = useCan();
   const [picker, setPicker] = useState(false);
   const [target, setTarget] = useState<AdminTenantSummary | null>(null);

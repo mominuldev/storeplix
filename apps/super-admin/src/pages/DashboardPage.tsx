@@ -7,6 +7,7 @@ import { bucketLabel, dataAsOf, delta, historyNote, planTones, rangeFromParam, r
 import { ChartCard, DataCaption, KpiCard, KpiSkeletons, NoAnalytics, RangeTabs, WidgetBody } from '../analytics/ui';
 import { TenantStatusBadge } from '../components/badges';
 import { Empty, ErrorState, LoadingRows } from '../components/States';
+import { HealthDashboardCard } from '../health/HealthDashboardCard';
 import { PageHeader } from '../layout/PageHeader';
 import { api } from '../lib/api';
 import { formatDate, formatMonth, money, planName } from '../lib/format';
@@ -18,7 +19,8 @@ const compact = (paisa: number | null | undefined) => formatBdtCompact(paisa);
 // Figma Platform / Dashboard 15:123. 8.1 (every role): "New merchants" list (15:419 without orders / at-risk) +
 // "Needs attention" (8.1 rows). 8.2 (`view_analytics`, PHASE-8-2 §7.1): range tabs 15:263 (?range=, Export hidden),
 // KPI row MRR / Active shops / Trial → paid / Merchant GMV / Revenue churn, "Monthly recurring revenue by plan" 15:314
-// and "Plan mix" 15:387 (nudge box hidden, Q111). Integration health 15:490 stays hidden (Q106).
+// and "Plan mix" 15:387 (nudge box hidden, Q111). PHASE-9A §9: Integration health 15:490 (as 2154:11511) above
+// "Needs attention" in the right column for every staff role (`view_system_health`).
 export function DashboardPage() {
   const can = useCan();
   const analyticsOn = can('view_analytics');
@@ -166,6 +168,8 @@ export function DashboardPage() {
                 </ul>
               )}
             </Card>
+            <div className="flex flex-col gap-5">
+            <HealthDashboardCard />
             <Card className="h-fit">
               <h2 className="px-6 pt-6 pb-4 text-heading text-text-primary">Needs attention</h2>
               <div className="flex flex-col gap-3 px-6 pb-6">
@@ -197,6 +201,7 @@ export function DashboardPage() {
                 )}
               </div>
             </Card>
+            </div>
           </div>
         </>
       )}

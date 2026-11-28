@@ -266,12 +266,12 @@ describe('super-admin sign-in (Phase 8.1 §3.1)', () => {
     expect(await screen.findByRole('heading', { name: 'Platform overview' })).toBeInTheDocument();
     const nav = screen.getByRole('navigation');
     // PHASE-8-9C §2.2: Support tickets and Help articles return to the sidebar.
-    for (const label of ['Dashboard', 'Merchants', 'Billing', 'Revenue reports', 'Domains', 'Support tickets', 'Help articles', 'Impersonations', 'Team & roles', 'Audit log', 'Platform settings']) {
+    // PHASE-9A §2: Integration health returns (Q106).
+    for (const label of ['Dashboard', 'Merchants', 'Billing', 'Revenue reports', 'Integration health', 'Domains', 'Support tickets', 'Help articles', 'Impersonations', 'Team & roles', 'Audit log', 'Platform settings']) {
       expect(within(nav).getByRole('link', { name: label })).toBeInTheDocument();
     }
     expect(within(nav).getByRole('link', { name: 'Revenue reports' })).toHaveAttribute('href', '/revenue');
     for (const label of [
-      'Integration health',
       'Risk network',
       'Announcements',
       'Plans & features',

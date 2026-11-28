@@ -162,7 +162,7 @@ describe('dashboard 15:123 analytics', () => {
     expect(within(chart).getByText('No data')).toBeInTheDocument();
     const mix = screen.getByRole('list', { name: 'Shops by plan' });
     expect(within(mix).getByText('1,288')).toBeInTheDocument();
-    expect(screen.queryByText(/upgrade nudges|Integration health/)).toBeNull();
+    expect(screen.queryByText(/upgrade nudges/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Export' })).toBeNull();
   });
 
