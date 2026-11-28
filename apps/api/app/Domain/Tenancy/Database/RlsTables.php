@@ -74,7 +74,8 @@ final class RlsTables
     ];
 
     /** PHASE-8-2 S84: tables the app role has no privilege on at all (only the admin connection reads/writes them). */
-    public const APP_REVOKED = ['tenant_daily_metrics', 'platform_daily_metrics', 'platform_sms_broadcasts', 'platform_sms_broadcast_recipients'];
+    public const APP_REVOKED = ['tenant_daily_metrics', 'platform_daily_metrics', 'platform_sms_broadcasts', 'platform_sms_broadcast_recipients',
+        'incidents', 'incident_updates', 'health_samples']; // + PHASE-9A §11
 
     /**
      * PHASE-8-9B §3.1: platform tables whose `tenant_id` names the SUBJECT (the merchant a platform row is about), not an
@@ -102,5 +103,8 @@ final class RlsTables
         // Phase 8.9c help center (PHASE-8-9C §3.1; app role SELECT, feedback + daily views also written by the app role)
         'help_categories', 'help_media', 'help_articles', 'help_article_translations', 'help_article_redirects',
         'help_article_feedback', 'help_article_daily_views',
+        // Phase 9a observability (PHASE-9A §11; incidents + updates 2026_12_16_000100, samples 000200: no app-role grant;
+        // health_probes 000300: app role SELECT, INSERT, UPDATE for readiness)
+        'incidents', 'incident_updates', 'health_samples', 'health_probes',
     ];
 }

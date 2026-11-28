@@ -15,6 +15,9 @@ use App\Domain\Tenancy\Authorization\RequirePermission;
 use App\Domain\Tenancy\Middleware\ResetDatabaseTenant;
 use App\Domain\Tenancy\Middleware\ResolveTenant;
 use App\Domain\Tenancy\Middleware\SetDatabaseUser;
+use App\Support\Observability\Middleware\AssignRequestId;
+use App\Support\Observability\Middleware\LogRequest;
+use App\Support\Observability\Middleware\RecordHttpMetrics;
 use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -22,6 +25,9 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Routing\Middleware\ThrottleRequests;
+use Sentry\Laravel\Integration;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -54,6 +60,9 @@ return Application::configure(basePath: dirname(__DIR__))
 
         // Phase 5b (RLS, PHASE-5B-CONTRACT §2.5): empty app.tenant_id / app.user_id at the start of every request;
         // app.user_id right after auth:sanctum (before ResolveTenant looks up the membership).
+        // Phase 9a (PHASE-9A P9A-4, P9A-6, §4.3): request id, metrics and the access log, right after the RLS reset
+        // (which stays first, RlsBypassArchTest). Prepends stack: this list ends up after ResetDatabaseTenant.
+        $middleware->prepend([AssignRequestId::class, RecordHttpMetrics::class, LogRequest::class]);
         $middleware->prepend(ResetDatabaseTenant::class);
         $middleware->appendToPriorityList(AuthenticatesRequests::class, SetDatabaseUser::class);
 
@@ -91,4 +100,10 @@ return Application::configure(basePath: dirname(__DIR__))
         );
 
         $exceptions->render(fn (Throwable $e, Request $request) => (new ApiExceptionRenderer)($e, $request));
+
+        // Phase 9a (PHASE-9A P9A-9, §3.1): 5xx HTTP / ApiException errors are reported (log + Sentry); 4xx (validation,
+        // auth, 403/404, throttling, domain errors < 500) are not. Sentry is a no-op while SENTRY_LARAVEL_DSN is empty.
+        $exceptions->stopIgnoring(HttpException::class);
+        $exceptions->dontReportWhen(fn (Throwable $e) => $e instanceof HttpExceptionInterface && $e->getStatusCode() < 500);
+        Integration::handles($exceptions);
     })->create();

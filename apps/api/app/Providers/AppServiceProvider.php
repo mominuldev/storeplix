@@ -12,6 +12,7 @@ use App\Domain\Help\HelpServiceProvider;
 use App\Domain\Inbox\InboxServiceProvider;
 use App\Domain\Integrations\IntegrationsServiceProvider;
 use App\Domain\Inventory\InventoryServiceProvider;
+use App\Domain\Observability\ObservabilityServiceProvider;
 use App\Domain\Pos\PosServiceProvider;
 use App\Domain\Purchasing\PurchasingServiceProvider;
 use App\Domain\Stores\Services\StorefrontContext;
@@ -45,6 +46,7 @@ class AppServiceProvider extends ServiceProvider
         $this->app->register(SupportServiceProvider::class); // Phase 8.9c support limiters, commands, staff unassign hook
         $this->app->register(IntegrationsServiceProvider::class); // Phase 8.9d integrations: commands, limiters, fake boot check
         $this->app->register(AiServiceProvider::class); // Phase 8.9d part B AI tools: photo driver, ai-generate limiter, ai:prune
+        $this->app->register(ObservabilityServiceProvider::class); // Phase 9a: metrics store, provider recording, job logs, limiters, health commands
     }
 
     public function boot(): void

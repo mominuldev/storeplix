@@ -47,6 +47,15 @@
         <env name="AI_DRIVER" value="fake" force="true"/>
         <env name="AI_IMAGE_DRIVER" value="fake" force="true"/>
         <env name="ANTHROPIC_API_KEY" value="" force="true"/>
+        <!-- Phase 9a: observability counters / health state in the (array) cache store; CI's sqlite job has no Redis.
+             Sentry off (no DSN) unless a test binds a client itself. -->
+        <env name="OBSERVABILITY_STORE" value="cache" force="true"/>
+        <server name="OBSERVABILITY_STORE" value="cache" force="true"/>
+        <env name="SENTRY_LARAVEL_DSN" value="" force="true"/>
+        <server name="SENTRY_LARAVEL_DSN" value="" force="true"/>
+        <env name="METRICS_TOKEN" value="" force="true"/>
+        <server name="METRICS_TOKEN" value="" force="true"/>
+        <env name="OBSERVABILITY_ONCALL_EMAILS" value="" force="true"/>
         <env name="BROADCAST_CONNECTION" value="null"/>
         <env name="CACHE_STORE" value="array"/>
         <env name="DB_CONNECTION" value="sqlite"/>

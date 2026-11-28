@@ -182,10 +182,10 @@ class AdminPermissionTest extends TestCase
     public function test_permission_matrix_matches_the_contract(): void
     {
         $expected = [
-            'super_admin' => ['view_merchants', 'impersonate', 'manage_billing', 'manage_domains', 'suspend', 'manage_team', 'view_analytics', 'manage_settings', 'manage_help_content', 'manage_support'], // + amendment A1-4, + PHASE-8-9C §2.2
-            'billing' => ['view_merchants', 'manage_billing', 'view_analytics', 'manage_support'], // + PHASE-8-2 §2.1, + PHASE-8-9C §2.2
-            'support' => ['view_merchants', 'impersonate', 'manage_domains', 'manage_help_content', 'manage_support'], // + PHASE-8-9C §2.2
-            'read_only' => ['view_merchants', 'view_analytics'],
+            'super_admin' => ['view_merchants', 'impersonate', 'manage_billing', 'manage_domains', 'suspend', 'manage_team', 'view_analytics', 'manage_settings', 'manage_help_content', 'manage_support', 'view_system_health', 'manage_incidents'], // + amendment A1-4, + PHASE-8-9C §2.2, + PHASE-9A §2
+            'billing' => ['view_merchants', 'manage_billing', 'view_analytics', 'manage_support', 'view_system_health'], // + PHASE-8-2 §2.1, + PHASE-8-9C §2.2, + PHASE-9A §2
+            'support' => ['view_merchants', 'impersonate', 'manage_domains', 'manage_help_content', 'manage_support', 'view_system_health', 'manage_incidents'], // + PHASE-8-9C §2.2, + PHASE-9A §2
+            'read_only' => ['view_merchants', 'view_analytics', 'view_system_health'], // + PHASE-9A §2
         ];
         foreach (PlatformRole::cases() as $role) {
             $this->assertSame($expected[$role->value], array_map(fn (PlatformPermission $p) => $p->value, $role->permissions()), $role->value);

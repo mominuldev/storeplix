@@ -33,6 +33,9 @@ class RlsBypassArchTest extends TestCase
         // connection (HelpDb). The support queue and its staff jobs read across tenants (SupportQueue, S256).
         '#^app/Domain/Help/#',
         '#^app/Domain/Support/Admin/#',
+        // PHASE-9A §11: incidents, incident updates and health samples are platform tables with no app-role grant (read
+        // and written on the platform connection, ObservabilityDb); merchants_connected counts across tenants (P9A-29).
+        '#^app/Domain/Observability/#',
     ];
 
     public function test_without_tenancy_and_the_admin_connection_are_used_only_in_allowlisted_places(): void

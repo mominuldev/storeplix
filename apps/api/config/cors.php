@@ -26,7 +26,7 @@ return [
 
     'allowed_headers' => ['*'],
 
-    'exposed_headers' => [],
+    'exposed_headers' => ['X-Request-Id'], // PHASE-9A P9A-4
 
     'max_age' => 3600,
 

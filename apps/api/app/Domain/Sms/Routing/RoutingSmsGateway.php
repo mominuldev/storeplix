@@ -11,6 +11,7 @@ use App\Domain\Sms\SmsResult;
 use App\Domain\Sms\SmsRoute;
 use App\Domain\Sms\SmsSendFailed;
 use App\Domain\Tenancy\Support\PlatformCache;
+use App\Support\Observability\Providers\ProviderCallRecorder;
 use Illuminate\Support\Facades\RateLimiter;
 
 /**
@@ -52,6 +53,10 @@ final class RoutingSmsGateway implements SmsGateway
                 $driver = $this->factory->driver($candidate->driver);
                 $result = $driver->send($this->factory->connection($candidate), $msisdn, $text, $sender);
             } catch (SmsSendFailed $e) {
+                // PHASE-9A P9A-16/17: provider health (rejected/auth = our input → ok; unavailable → error; timeout).
+                ProviderCallRecorder::record('sms', match ($e->reason) {
+                    SmsSendFailed::TIMEOUT => 'timeout', SmsSendFailed::UNAVAILABLE => 'error', default => 'ok'
+                }, null, microtime(true) - $started);
                 $e = $e->withProvider($candidate->id);
                 $this->breaker->recordFailure($candidate, $e, $tries[$i + 1] ?? null);
                 $first ??= $e;
@@ -62,6 +67,7 @@ final class RoutingSmsGateway implements SmsGateway
 
                 throw $e; // timeout (maybe accepted) or rejected: never sent again
             }
+            ProviderCallRecorder::record('sms', 'ok', null, microtime(true) - $started); // PHASE-9A P9A-16
             $this->breaker->recordSuccess($candidate);
             $this->count($candidate);
 

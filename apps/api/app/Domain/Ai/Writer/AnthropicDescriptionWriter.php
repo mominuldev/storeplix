@@ -10,6 +10,7 @@ use Anthropic\Core\Exceptions\APIException;
 use Anthropic\Core\Exceptions\APIStatusException;
 use Anthropic\Core\Exceptions\APITimeoutException;
 use App\Domain\Ai\AiException;
+use App\Support\Observability\Providers\ProviderCallRecorder;
 use GuzzleHttp\Client as GuzzleClient;
 use Illuminate\Support\Facades\Log;
 use Psr\Http\Client\ClientInterface;
@@ -91,8 +92,10 @@ final class AnthropicDescriptionWriter implements ProductDescriptionWriter
     {
         $config = (array) config('ai.text');
         $model = (string) ($config['model'] ?? 'claude-opus-5-5');
+        $client = $this->client();
+        $started = hrtime(true); // PHASE-9A P9A-16: passive provider health (outcome + latency only)
         try {
-            $message = $this->client()->beta->messages->create(
+            $message = $client->beta->messages->create(
                 maxTokens: (int) ($config['max_tokens'] ?? 4096),
                 messages: [['role' => 'user', 'content' => self::content($request)]],
                 model: $model,
@@ -105,15 +108,20 @@ final class AnthropicDescriptionWriter implements ProductDescriptionWriter
                 betas: [(string) ($config['fallback_beta'] ?? 'server-side-fallback-2026-07-01')],
             );
         } catch (APITimeoutException) {
+            ProviderCallRecorder::record('anthropic', 'timeout', $started);
             throw $this->fail(AiException::TIMEOUT, null);
         } catch (APIConnectionException) {
+            ProviderCallRecorder::record('anthropic', 'timeout', $started);
             throw $this->fail(AiException::UNAVAILABLE, null);
         } catch (APIStatusException $e) {
             $status = (int) $e->status;
+            ProviderCallRecorder::record('anthropic', ProviderCallRecorder::outcomeForStatus($status), $started);
             throw $this->fail($status === 429 || $status >= 500 ? AiException::UNAVAILABLE : AiException::PROVIDER_ERROR, $status);
         } catch (APIException) {
+            ProviderCallRecorder::record('anthropic', 'error', $started);
             throw $this->fail(AiException::PROVIDER_ERROR, null);
         }
+        ProviderCallRecorder::record('anthropic', 'ok', $started);
 
         $usage = ['input_tokens' => (int) $message->usage->inputTokens, 'output_tokens' => (int) $message->usage->outputTokens];
         Log::info('ai.anthropic', ['action' => 'messages', 'model' => $message->model, 'stop_reason' => $message->stopReason] + $usage);

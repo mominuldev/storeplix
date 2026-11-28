@@ -33,6 +33,7 @@ use App\Domain\Inbox\Http\Controllers\InboxAttachmentController;
 use App\Domain\Inventory\Http\Controllers\InventoryController;
 use App\Domain\Media\Http\Controllers\MediaController;
 use App\Domain\Navigation\Http\Controllers\NavigationController;
+use App\Domain\Observability\Http\MetricsController;
 use App\Domain\Orders\Http\OrderChangeController;
 use App\Domain\Orders\Http\OrderController;
 use App\Domain\Orders\Http\StorefrontOrderController;
@@ -69,6 +70,9 @@ use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function (): void {
     Route::get('health', HealthController::class)->name('health');
+    // Phase 9a (PHASE-9A §4.2, §4.3): readiness (public) and Prometheus metrics (bearer METRICS_TOKEN; internal listener only).
+    Route::get('health/ready', [HealthController::class, 'ready'])->middleware('throttle:health-ready')->name('health.ready');
+    Route::get('internal/metrics', MetricsController::class)->middleware('throttle:metrics')->name('internal.metrics');
     Route::get('plans', [BillingController::class, 'plans'])->name('plans.index');
     Route::get('geo/bd', GeoController::class)->middleware('throttle:geo')->name('geo.bd');
 
@@ -526,4 +530,5 @@ Route::prefix('v1')->group(function (): void {
     require __DIR__.'/platform-sms.php'; // Phase 8.9b: account SMS preferences + public opt-out
     require __DIR__.'/admin-help.php'; // Phase 8.9c help content
     require __DIR__.'/admin-support.php'; // Phase 8.9c support queue
+    require __DIR__.'/admin-observability.php'; // Phase 9a integration health + incidents
 });

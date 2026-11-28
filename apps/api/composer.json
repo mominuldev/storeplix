@@ -16,7 +16,8 @@
         "league/csv": "9.29.0",
         "opis/json-schema": "2.6.0",
         "picqer/php-barcode-generator": "3.3.0",
-        "pragmarx/google2fa": "9.1.0"
+        "pragmarx/google2fa": "9.1.0",
+        "sentry/sentry-laravel": "4.30.0"
     },
     "require-dev": {
         "fakerphp/faker": "^1.23",

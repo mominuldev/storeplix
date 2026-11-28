@@ -1,5 +1,9 @@
 <?php
 
+use App\Support\Observability\Logging\AddRedaction;
+use App\Support\Observability\Logging\ContextProcessor;
+use App\Support\Observability\Logging\JsonLineFormatter;
+use App\Support\Observability\Logging\RedactionProcessor;
 use Monolog\Handler\NullHandler;
 use Monolog\Handler\StreamHandler;
 use Monolog\Handler\SyslogUdpHandler;
@@ -63,6 +67,20 @@ return [
             'path' => storage_path('logs/laravel.log'),
             'level' => env('LOG_LEVEL', 'debug'),
             'replace_placeholders' => true,
+            'tap' => [AddRedaction::class], // PHASE-9A S350
+        ],
+
+        // PHASE-9A §3.1 (P9A-3): one JSON object per line to stderr (containers: LOG_STACK=json), Context fields on
+        // every line, redacted (P9A-8). Loki / Grafana Alloy read it from the container log.
+        'json' => [
+            'driver' => 'monolog',
+            'level' => env('LOG_LEVEL', 'debug'),
+            'handler' => StreamHandler::class,
+            'handler_with' => [
+                'stream' => env('LOG_JSON_STREAM', 'php://stderr'),
+            ],
+            'formatter' => JsonLineFormatter::class,
+            'processors' => [ContextProcessor::class, RedactionProcessor::class],
         ],
 
         'daily' => [
@@ -71,6 +89,7 @@ return [
             'level' => env('LOG_LEVEL', 'debug'),
             'max_files' => env('LOG_DAILY_DAYS', 14),
             'replace_placeholders' => true,
+            'tap' => [AddRedaction::class],
         ],
 
         'monthly' => [
@@ -110,7 +129,7 @@ return [
                 'stream' => 'php://stderr',
             ],
             'formatter' => env('LOG_STDERR_FORMATTER'),
-            'processors' => [PsrLogMessageProcessor::class],
+            'processors' => [PsrLogMessageProcessor::class, RedactionProcessor::class],
         ],
 
         'syslog' => [

@@ -8,6 +8,7 @@ use App\Domain\Tenancy\Authorization\SystemRole;
 use App\Domain\Tenancy\Database\RlsSession;
 use App\Domain\Tenancy\Exceptions\MissingTenantContextException;
 use App\Domain\Tenancy\Models\Tenant;
+use App\Support\Observability\LogContext;
 
 /**
  * Holds the tenant for the current request / job / command.
@@ -49,6 +50,7 @@ final class TenantContext
         $this->permissions = $permissions ?? self::defaultPermissions($role);
         $this->roleId = $roleId;
         $this->rls()->applyTenant($this->tenantId);
+        LogContext::tenant($this->tenantId); // PHASE-9A P9A-5
     }
 
     public function clear(): void
@@ -59,6 +61,7 @@ final class TenantContext
         $this->permissions = null;
         $this->roleId = null;
         $this->rls()->applyTenant(null);
+        LogContext::tenant(null); // PHASE-9A P9A-5
     }
 
     public function has(): bool
@@ -142,6 +145,7 @@ final class TenantContext
             [$this->tenantId, $this->tenant, $this->role, $this->permissions, $this->roleId] = $previous;
             if ($changed) {
                 $this->rls()->applyTenant($this->tenantId);
+                LogContext::tenant($this->tenantId); // PHASE-9A P9A-5
             }
         }
     }

@@ -2,6 +2,7 @@
 
 use App\Domain\Admin\Impersonation\Console\CloseImpersonations;
 use App\Domain\Admin\Suspension\Console\CheckSuspensions;
+use App\Domain\Observability\Health\HealthState;
 use Illuminate\Console\Application;
 use Illuminate\Support\Facades\Schedule;
 
@@ -111,3 +112,11 @@ Schedule::command('integrations:health')->dailyAt('03:00')->timezone('Asia/Dhaka
 // Phase 8.9d part B (PHASE-8-9D §12): AI retention (photo results 7 d, kept originals 30 d, generations 90 d) and stuck
 // generations (failed + refunded), per tenant.
 Schedule::command('ai:prune')->dailyAt('03:35')->timezone('Asia/Dhaka')->withoutOverlapping();
+
+// Phase 9a observability (PHASE-9A §10.3): scheduler heartbeat, internal checks + provider status every minute, the
+// alert evaluator right after, 5-minute samples, daily pruning (samples 30 d, probe rows 7 d). `health:fake` is manual.
+Schedule::call(fn () => app(HealthState::class)->beat())->everyMinute()->name('observability:heartbeat')->onOneServer();
+Schedule::command('health:check')->everyMinute()->withoutOverlapping(2)->onOneServer()->runInBackground();
+Schedule::command('alerts:evaluate')->everyMinute()->withoutOverlapping(2)->onOneServer();
+Schedule::command('health:rollup')->everyFiveMinutes()->withoutOverlapping()->onOneServer();
+Schedule::command('health:prune')->dailyAt('03:55')->timezone('UTC')->withoutOverlapping()->onOneServer();
