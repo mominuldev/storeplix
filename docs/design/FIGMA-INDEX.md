@@ -587,3 +587,46 @@ Pathao** and "Pathao status page" (no provider escalation integration); Paperfly
 integrated); SMS **delivery rate by operator** and Meta **events · last 24 h** breakdowns (they live on the SMS log and
 Meta Events tabs, not health); the **Maintenance** incident type / scheduled maintenance (later); "tokenized auto-pay"
 in the payments subtitle.
+
+## Phase 9b — Backups (super admin) (page 5:189, section `2157:11252` "Platform · Backups (Phase 9b)")
+Roadmap 9.2. New section right of the 9a section `2154:11570` (x 13640, y 8874). Every frame is a copy of a 9a frame
+(the 9a and older frames are **not** edited): same shell, tokens, text styles and components (PlatformSidebar `15:2`,
+Button `3:19`, StatusPill `31:6633`, provider/service card + states from `2154:11368`, stat tiles and table from
+Incidents list `2152:11027`, states board from `2154:11198`, drawer from Sender ID review drawer `2095:8922`).
+**Read-only everywhere:** restores and drills are never started from the web, only from the runbook
+(`docs/deployment/BACKUP-RESTORE.md`, `infrastructure/backup/restore-drill.sh`). **No mobile frames** (desktop-only
+super admin, as in 9a); below `lg` stat tiles go 2-up then 1-up, the policy columns stack, tables scroll inside their card.
+States follow `148:34032`. All times Asia/Dhaka.
+
+| Screen / route | Node id | Build notes |
+|---|---|---|
+| Integration health — Backups card `/integration-health` | `2157:11253` (card `2157:12177` in row `2157:12176`) | Copy of `2149:10653` with a third Platform services row holding the **Backups** card (group subtitle `2157:11287` now "9 services · app, data, storage and backups"). Card = provider card pattern: icon tile (icon/package), "Backups" / "Base backups · WAL · PITR", big value **PITR window** (e.g. "14 d") in place of uptime, status pill, sparkline, three metric rows **Last base backup** (age), **WAL archive lag**, **Last restore drill** (age · passed/failed), "View backups →" link row; the whole card links to `/integration-health/backups`. Feeds the sidebar status line and dashboard card like any other component |
+| Backups card states | `2157:12447`: Operational `2157:12448` · Degraded `2157:12473` · Down `2157:12500` · No data `2157:12527` | Degraded: amber value(s) + note strip, e.g. "Last backup 31 h ago · Restore drill overdue (41 days)". Down: red value + note "WAL archiving failing · 37 failures in 24 h" (PITR window shrinks). No data: "—" values, neutral pill, note "No backup report yet" |
+| Backups `/integration-health/backups` | `2158:11503` | Breadcrumb `2158:11514` Integration health › Backups. Header `2158:11519`: title + status pill (Operational / Degraded / Down / No data), sub-line, secondary **Read the runbook** (opens the runbook doc; no other actions). Stat tiles `2158:11525` + `2158:11840` (3 + 3): **Recoverable window** (14 d, earliest → latest recoverable point), **Last full backup** (age; started · duration · size), **Last differential** (same), **WAL archive** (last archived age; lag · failures 24 h), **Repository size** (total; full / differential counts · WAL size · encrypted), **Last restore drill** (duration; date · vs 1 h target · Passed n/n or Failed). Read-only notice `2158:11884` "Restores never start from here" + runbook path. **Backup policy** panel `2158:11887` (read-only from config) in three columns: Schedule (full weekly Sun 02:00, differential daily 02:00 not Sunday, continuous WAL · archive_timeout 60 s, Asia/Dhaka) · Retention & storage (14 days, encryption on, repository "s3 · storeplix-backups-prod · ap-southeast-1", credentials never shown) · Targets (RPO ≤ 5 min, RTO < 1 h, restore drill monthly · overdue after 35 days, report every 15 min). **Backup runs** header `2158:12145` + table `2158:11571`: KIND (Full / Differential / Expire / Archive check + backup label or description) · STARTED · DURATION · SIZE ("—" when none) · STATUS (Succeeded, or Failed pill + short error); "Showing n of N" + **Load more** (cursor). **Restore drills** header `2158:12148` + table `2158:12014`: STARTED (+ "DRILL-n · host") · TARGET TIME · DURATION (amber when ≥ 1 h) · CHECKS (passed/total) · RUN BY · RESULT (Passed / Failed); row opens the drill drawer; Load more |
+| Drawer · Restore drill (passed) | frame `2159:12259`, drawer `2159:12583` | 520 px right drawer over the Backups page. Header `2159:12584`: "Restore drill · {date}" + Passed/Failed pill, "DRILL-n · run by {name} · scratch host {host}", close. Sections: **Drill** `2159:12594` (target time, restored-from backup label, started, finished, run by, host); **Durations** `2159:12661` (restore, WAL replay, verification, total vs 1 h target — green under, amber at/over); **Checks** `2159:12614` "n/n passed", one row per check with pass ✓ / fail ⚠ (migrations current, RLS enabled on all RLS tables, DB roles present, row counts sane, latest order ≤ target time, tenant reads go through RLS, FKs valid, sequences ahead of max ids, extensions present, media references resolve, API boots, finished under 1 h); **Notes** `2159:12720` (free text from the report); report box `2159:12637` "Report from infrastructure/backup/restore-drill.sh" + received time. Footer `2159:12651`: "Drill report · DRILL-n" + **Close** (no actions) |
+| Drawer · Restore drill (failed check) | `2159:12908` | Same drawer: Failed pill, "11/12 passed · 1 failed", failed row in danger colour with the reason ("Row counts sane · orders 12% below source at target time"), notes explain |
+| States board | `2157:12365` | Page loading `2157:12369` (skeleton); load error `2157:12401` ("Couldn’t load backup status" + Try again); no backups reported yet `2157:12410` (BACKUP_REPORT_TOKEN / backup profile not set up + **Read the runbook**); no drills yet `2157:12418` ("Run the first drill — docs/deployment/BACKUP-RESTORE.md" + Read the runbook); stale data banner `2157:12441` ("Backup status is stale — the last report arrived 3 h ago…"); Backups card states `2157:12447` |
+
+**Fields per screen (for the 9b contract).**
+- *Backup summary* (card + page header + tiles): `status` (operational | degraded | down | unknown), `status_reasons[]`
+  (short, e.g. "Last backup 31 h ago", "WAL archiving failing", "Restore drill overdue (41 days)"),
+  `recovery_window` {`earliest_at`, `latest_at`, `days`}, `last_full` and `last_differential` {`label`, `started_at`,
+  `finished_at`, `duration_seconds`, `size_bytes`}, `wal` {`last_archived_at`, `lag_seconds`, `failures_24h`,
+  `last_failure_message?`}, `repository` {`size_bytes`, `full_count`, `differential_count`, `wal_size_bytes`,
+  `encrypted`}, `last_drill` {`id`, `started_at`, `duration_seconds`, `result`, `checks_passed`, `checks_total`},
+  `drill_overdue_days?`, `reported_at` (last report from the backup host), `stale` flag (report older than the expected
+  interval), `configured` (false → "No backups reported yet").
+- *Policy* (read-only, from config): `schedule` {`full` (weekday + time), `differential` (time), `wal_archive_timeout_seconds`},
+  `timezone`, `retention_days`, `encryption` (bool), `repository` {`type`, `bucket`, `region`} (no credentials ever),
+  `targets` {`rpo_seconds` 300, `rto_seconds` 3600}, `drill_interval_days`, `drill_overdue_after_days`,
+  `report_interval_minutes`.
+- *Backup run*: `id`, `kind` (full | differential | expire | archive_check), `label?` (backup label) or description,
+  `started_at`, `finished_at?`, `duration_seconds`, `size_bytes?` (negative/freed for expire), `status` (succeeded |
+  failed | running?), `error?` (short, redacted). List newest first, cursor pagination.
+- *Restore drill*: `id`, `number` (DRILL-n), `started_at`, `finished_at`, `target_time`, `restored_from_label`,
+  `host`, `run_by` (name text from the report), `durations` {`restore_seconds`, `wal_replay_seconds`,
+  `verify_seconds`, `total_seconds`}, `target_seconds` (3600), `result` (passed | failed), `checks[]` {`key`, `label`,
+  `passed`, `detail?`}, `checks_passed`, `checks_total`, `notes?`, `report_source` ("infrastructure/backup/restore-drill.sh"),
+  `received_at`. List newest first, cursor pagination; detail for the drawer.
+- *Actions*: none in the UI (read-only). Writes only come from the backup host / drill script with
+  `BACKUP_REPORT_TOKEN`. Feeds the Backups component in health (status, metrics, note) and the alert evaluator.

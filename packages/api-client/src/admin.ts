@@ -2,6 +2,14 @@
 // X-Tenant-Id is ever sent (the admin API never reads it). Writes take a `reason` (5–500 chars, stored in the audit log).
 import type {
   AddIncidentNoteInput,
+  BackupOverview,
+  BackupRun,
+  BackupRunFilters,
+  BackupRunListMeta,
+  RestoreDrill,
+  RestoreDrillFilters,
+  RestoreDrillListMeta,
+  RestoreDrillSummary,
   HealthOverview,
   HealthRange,
   HealthSummary,
@@ -332,6 +340,21 @@ export function adminIncidentQuery(f: IncidentFilters = {}): Query {
   };
 }
 
+/** PHASE-9B §7.2 backup runs list: unset filters are not sent; cursor pagination (25 default, ≤ 100). */
+export function adminBackupRunQuery(f: BackupRunFilters = {}): Query {
+  return {
+    'filter[kind]': f.kind,
+    'filter[status]': f.status,
+    cursor: blank(f.cursor),
+    per_page: f.per_page,
+  };
+}
+
+/** PHASE-9B §7.3 restore drills list. */
+export function adminRestoreDrillQuery(f: RestoreDrillFilters = {}): Query {
+  return { 'filter[result]': f.result, cursor: blank(f.cursor), per_page: f.per_page };
+}
+
 export function adminTeamQuery(f: AdminTeamFilters = {}): Query {
   return { 'filter[status]': f.status, 'filter[role]': f.role, 'filter[q]': blank(f.q?.trim()) };
 }
@@ -358,6 +381,7 @@ export function createAdminApi(t: AdminTransport) {
   const helpArticle = (id: string) => `/admin/help-articles/${enc(id)}`;
   const supportTicket = (id: string) => `/admin/support/tickets/${enc(id)}`;
   const incident = (id: string) => `/admin/incidents/${enc(id)}`;
+  const drill = (id: string) => `/admin/backups/drills/${enc(id)}`;
 
   return {
     /** §3.1 sign-in. Pre-auth routes need CSRF but no session; wrong credentials → the same 422 on `email`. */
@@ -800,6 +824,22 @@ export function createAdminApi(t: AdminTransport) {
       metrics: (id: string) => get<IncidentMetrics>(`${incident(id)}/metrics`),
       /** Active staff with `manage_incidents`, you first. */
       owners: () => get<IncidentOwnerOption[]>('/admin/incidents/owners'),
+    },
+
+    /**
+     * PHASE-9B §7 backups (read-only, `view_system_health`). No restore, trigger or delete action exists on the web —
+     * backups and restores are run on the backup host from docs/deployment/BACKUP-RESTORE.md.
+     */
+    backups: {
+      overview: () => get<BackupOverview>('/admin/backups'),
+      /** pgBackRest runs, newest finished first. */
+      runs: (filters: BackupRunFilters = {}) =>
+        list<BackupRun, BackupRunListMeta>('/admin/backups/runs', adminBackupRunQuery(filters), { ...emptyCursor(), per_page: 25, total: 0 }),
+      /** Restore drills, newest started first. */
+      drills: (filters: RestoreDrillFilters = {}) =>
+        list<RestoreDrillSummary, RestoreDrillListMeta>('/admin/backups/drills', adminRestoreDrillQuery(filters), { ...emptyCursor(), per_page: 25, total: 0 }),
+      /** Drawer (Figma 2159:12259). */
+      drill: (id: string) => get<RestoreDrill>(drill(id)),
     },
 
     team: {

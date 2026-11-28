@@ -28,13 +28,14 @@ function setup(response: Response | (() => Response), tenant: string | null = 'T
 }
 
 describe('PHASE-9A constants', () => {
-  it('catalogue: 8 internal + 12 providers, 15 queues, 7 rules', () => {
-    expect(HEALTH_COMPONENTS.filter((c) => c.kind === 'internal')).toHaveLength(8);
+  // Phase 9b added the `backups` component and three backup rules (phase9b.test.ts).
+  it('catalogue: 9 internal + 12 providers, 15 queues, 10 rules', () => {
+    expect(HEALTH_COMPONENTS.filter((c) => c.kind === 'internal')).toHaveLength(9);
     expect(HEALTH_COMPONENTS.filter((c) => c.kind === 'provider')).toHaveLength(12);
-    expect(new Set(HEALTH_COMPONENTS.map((c) => c.key)).size).toBe(20);
+    expect(new Set(HEALTH_COMPONENTS.map((c) => c.key)).size).toBe(21);
     expect(QUEUE_NAMES).toHaveLength(15);
     expect(QUEUE_NAMES).toContain('webhooks-out');
-    expect(ALERT_RULE_KEYS).toHaveLength(7);
+    expect(ALERT_RULE_KEYS).toHaveLength(10);
     const q: MonitoredComponentKey = 'queue:sms';
     expect(q).toBe('queue:sms');
     const perms: PlatformPermission[] = ['view_system_health', 'manage_incidents'];

@@ -5732,7 +5732,9 @@ export const HEALTH_RANGES: readonly HealthRange[] = ['24h', '7d', '30d'];
 /** internal = actively checked every minute by `health:check`; provider = passive, from the platform's own calls (P9A-16). */
 export type HealthComponentKind = 'internal' | 'provider';
 export type InternalComponentKey =
-  | 'api' | 'storefront' | 'merchant_dashboard' | 'scheduler' | 'postgres' | 'redis' | 'gotenberg' | 'object_storage';
+  | 'api' | 'storefront' | 'merchant_dashboard' | 'scheduler' | 'postgres' | 'redis' | 'gotenberg' | 'object_storage'
+  /** Phase 9b (PHASE-9B §5): shown only when `BACKUPS_MONITORED=true` (like gotenberg with its driver). */
+  | 'backups';
 export type ProviderComponentKey =
   | 'steadfast' | 'pathao' | 'redx' | 'bkash' | 'sslcommerz' | 'nagad'
   | 'sms' | 'email' | 'meta' | 'google_merchant' | 'cloudflare' | 'anthropic';
@@ -5748,6 +5750,7 @@ export const HEALTH_COMPONENTS: readonly HealthComponentDefinition[] = [
   { key: 'redis', group: 'platform', kind: 'internal', name: 'Redis' },
   { key: 'gotenberg', group: 'platform', kind: 'internal', name: 'Gotenberg' },
   { key: 'object_storage', group: 'platform', kind: 'internal', name: 'Object storage' },
+  { key: 'backups', group: 'platform', kind: 'internal', name: 'Backups' },
   { key: 'steadfast', group: 'couriers', kind: 'provider', name: 'Steadfast' },
   { key: 'pathao', group: 'couriers', kind: 'provider', name: 'Pathao' },
   { key: 'redx', group: 'couriers', kind: 'provider', name: 'RedX' },
@@ -5822,6 +5825,8 @@ export interface HealthComponent {
   open_incident_id: string | null;
   /** Providers only: platform-wide count of shops with this provider connected (cached 5 min, P9A-29). */
   merchants_connected: number | null;
+  /** Phase 9b: only on the `backups` card (Figma 2157:12177 big value "PITR window" + drill result). */
+  backup?: BackupCardExtras | null;
 }
 export interface HealthComponentGroupBlock { key: HealthComponentGroup; name: string; components: HealthComponent[] }
 
@@ -5861,10 +5866,15 @@ export function healthStatusLine(summary: Pick<HealthSummary, 'overall_status' |
 
 // ----- Alert rules (§6, read-only) -----
 export type AlertRuleKey =
-  | 'api_5xx_rate' | 'api_p95_latency' | 'queue_wait' | 'db_cpu' | 'redis_memory' | 'scheduler_heartbeat' | 'provider_down';
+  | 'api_5xx_rate' | 'api_p95_latency' | 'queue_wait' | 'db_cpu' | 'redis_memory' | 'scheduler_heartbeat' | 'provider_down'
+  /** Phase 9b (PHASE-9B §6), component `backups`. */
+  | 'backup_stale' | 'wal_archive_stale' | 'restore_drill_overdue';
 export const ALERT_RULE_KEYS: readonly AlertRuleKey[] = [
   'api_5xx_rate', 'api_p95_latency', 'queue_wait', 'db_cpu', 'redis_memory', 'scheduler_heartbeat', 'provider_down',
+  'backup_stale', 'wal_archive_stale', 'restore_drill_overdue',
 ];
+/** Phase 9b: the three backup rules (all on component `backups`; `no_data` while backups are not monitored). */
+export const BACKUP_ALERT_RULE_KEYS: readonly AlertRuleKey[] = ['backup_stale', 'wal_archive_stale', 'restore_drill_overdue'];
 /** no_data = the rule's input is not available (e.g. `db_cpu` without OBSERVABILITY_PROMETHEUS_URL). */
 export type AlertRuleState = 'ok' | 'firing' | 'no_data';
 export interface AlertRule {
@@ -6114,4 +6124,306 @@ export function redactForTelemetry<T>(value: T, depth = 0): T {
     return out as T;
   }
   return value;
+}
+
+// =====================================================================================================================
+// Phase 9b backups: PITR, restore drills, backup host reports (PHASE-9B-CONTRACT §4–§12, openapi 1.29.0)
+// Field names follow the FIGMA-INDEX "Phase 9b — Backups (super admin)" fields list (section 2157:11252).
+// =====================================================================================================================
+
+/** Extra values on the `backups` health card (in place of uptime). */
+export interface BackupCardExtras {
+  /** Recoverable window in days (one decimal); null = unknown. */
+  recovery_window_days: number | null;
+  last_drill_result: RestoreDrillResult | null;
+}
+
+/** pgbackrest = self-run Postgres 16 with pgBackRest (default, Q410); managed = provider PITR (only drills are reported). */
+export type BackupMode = 'pgbackrest' | 'managed';
+
+// ----- Backup runs (pgBackRest) -----
+/** full / differential = base backups (no differential on Sundays); expire = explicit retention pass (frees space);
+ *  archive_check = `pgbackrest check` (WAL push round trip). */
+export type BackupRunKind = 'full' | 'differential' | 'expire' | 'archive_check';
+export const BACKUP_RUN_KINDS: readonly BackupRunKind[] = ['full', 'differential', 'expire', 'archive_check'];
+export const BACKUP_RUN_KIND_LABELS: Record<BackupRunKind, string> = {
+  full: 'Full',
+  differential: 'Differential',
+  expire: 'Expire',
+  archive_check: 'Archive check',
+};
+/** Runs are reported when they finish, so there is no `running` state. */
+export type BackupRunStatus = 'succeeded' | 'failed';
+export interface BackupRun {
+  id: string;
+  kind: BackupRunKind;
+  /** pgBackRest backup label (`20261129-200001F`, `20261129-200001F_20261130-200002D`); null for expire / archive_check. */
+  label: string | null;
+  /** Fixed text for runs without a label ("Expired backups older than 14 days", "WAL archive round trip"). */
+  description: string | null;
+  started_at: string;
+  finished_at: string;
+  duration_seconds: number;
+  /** Bytes the run added to the repository (backups); negative = bytes freed (expire); null = none ("—"). */
+  size_bytes: number | null;
+  status: BackupRunStatus;
+  /** Short, redacted, plain text (≤ 200 chars); null on success. */
+  error: string | null;
+}
+/** Last full / last differential (summary tiles). */
+export interface BackupRef {
+  id: string;
+  label: string | null;
+  started_at: string;
+  finished_at: string;
+  duration_seconds: number;
+  size_bytes: number | null;
+}
+export interface BackupRunFilters { kind?: BackupRunKind; status?: BackupRunStatus; cursor?: string; per_page?: number }
+export interface BackupRunListMeta extends CursorMeta {
+  /** Runs in the current filter (for "Showing n of N"). */
+  total: number;
+}
+
+// ----- Restore drills -----
+export type RestoreDrillResult = 'passed' | 'failed';
+/** The drill checks (Figma 2159:12614), in display order. `api_boots` and `within_rto` come from the drill script /
+ *  the API; the rest from `php artisan backups:verify-restore` (P9B-16). */
+export type RestoreDrillCheckKey =
+  | 'migrations_current' | 'rls_enabled' | 'roles_present' | 'row_counts_sane' | 'latest_row_before_target'
+  | 'tenant_reads_isolated' | 'foreign_keys_valid' | 'sequences_ahead' | 'extensions_present' | 'media_references_resolve'
+  | 'api_boots' | 'within_rto';
+export const RESTORE_DRILL_CHECK_KEYS: readonly RestoreDrillCheckKey[] = [
+  'migrations_current', 'rls_enabled', 'roles_present', 'row_counts_sane', 'latest_row_before_target',
+  'tenant_reads_isolated', 'foreign_keys_valid', 'sequences_ahead', 'extensions_present', 'media_references_resolve',
+  'api_boots', 'within_rto',
+];
+export const RESTORE_DRILL_CHECK_LABELS: Record<RestoreDrillCheckKey, string> = {
+  migrations_current: 'Migrations current',
+  rls_enabled: 'RLS enabled on all RLS tables',
+  roles_present: 'DB roles present',
+  row_counts_sane: 'Row counts sane',
+  latest_row_before_target: 'Latest order ≤ target time',
+  tenant_reads_isolated: 'Tenant reads go through RLS',
+  foreign_keys_valid: 'FKs valid',
+  sequences_ahead: 'Sequences ahead of max ids',
+  extensions_present: 'Extensions present',
+  media_references_resolve: 'Media references resolve',
+  api_boots: 'API boots',
+  within_rto: 'Finished under 1 h',
+};
+export interface RestoreDrillCheck {
+  key: RestoreDrillCheckKey;
+  /** From RESTORE_DRILL_CHECK_LABELS (set by the API, not the reporter). */
+  label: string;
+  passed: boolean;
+  /** Short fixed-format text ("orders 12% below source at target time"); ≤ 200 chars. */
+  detail: string | null;
+}
+export interface RestoreDrillDurations {
+  restore_seconds: number | null;
+  wal_replay_seconds: number | null;
+  verify_seconds: number | null;
+  /** Wall clock start → finish incl. provisioning (= measured RTO); ≥ the sum of the parts. */
+  total_seconds: number;
+}
+/** DRILL-0007 (4-digit zero pad). */
+export function restoreDrillReference(number: number): string {
+  return `DRILL-${String(number).padStart(4, '0')}`;
+}
+export interface RestoreDrillSummary {
+  id: string;
+  number: number;
+  /** DRILL-n */
+  reference: string;
+  started_at: string;
+  finished_at: string;
+  target_time: string;
+  /** Free text from the report (the person who ran it). */
+  run_by: string | null;
+  /** Scratch host label from the report (never an address). */
+  host: string | null;
+  durations: RestoreDrillDurations;
+  /** policy rto (3600). */
+  target_seconds: number;
+  result: RestoreDrillResult;
+  checks_passed: number;
+  checks_total: number;
+}
+export interface RestoreDrill extends RestoreDrillSummary {
+  /** pgBackRest label of the base backup restored from (or the provider's snapshot id in managed mode). */
+  restored_from_label: string | null;
+  /** Last transaction time actually recovered; null = unknown. */
+  recovered_to: string | null;
+  checks: RestoreDrillCheck[];
+  /** Redacted plain text from the report (≤ 2,000 chars). */
+  notes: string | null;
+  /** Release (git SHA) that verified the restore. */
+  release: string | null;
+  /** Always "infrastructure/backup/restore-drill.sh". */
+  report_source: string;
+  received_at: string;
+}
+export interface RestoreDrillFilters { result?: RestoreDrillResult; cursor?: string; per_page?: number }
+export interface RestoreDrillListMeta extends CursorMeta { total: number }
+
+// ----- Summary, policy, overview (Figma 2158:11503) -----
+export interface BackupRecoveryWindow {
+  earliest_at: string | null;
+  latest_at: string | null;
+  /** (latest − earliest) in days, one decimal. */
+  days: number | null;
+}
+/** ok · stale (last archived > threshold) · failing (failure newer than the last success) · off (archive_mode off) ·
+ *  unknown (no live read and no report, or managed mode). */
+export type WalArchiveState = 'ok' | 'stale' | 'failing' | 'off' | 'unknown';
+export interface BackupWalStatus {
+  state: WalArchiveState;
+  last_archived_at: string | null;
+  /** now − last_archived_at. */
+  lag_seconds: number | null;
+  failures_24h: number | null;
+  /** "Failed to push 00000001000000A2000000F3" style, redacted; null = none in 24 h. */
+  last_failure_message: string | null;
+}
+export interface BackupRepository {
+  size_bytes: number | null;
+  full_count: number | null;
+  differential_count: number | null;
+  wal_size_bytes: number | null;
+  encrypted: boolean;
+}
+export interface BackupLastDrill {
+  id: string;
+  number: number;
+  started_at: string;
+  duration_seconds: number;
+  result: RestoreDrillResult;
+  checks_passed: number;
+  checks_total: number;
+}
+export interface BackupSummary {
+  /** Same rules as the `backups` health component (P9B-11); `unknown` = No data. */
+  status: HealthComponentStatus;
+  /** Short reasons, worst first ("Last backup 31 h ago", "WAL archiving failing", "Restore drill overdue (41 days)"). */
+  status_reasons: string[];
+  mode: BackupMode;
+  /** `BACKUPS_MONITORED`; false = the card is hidden and the backup rules show No data. */
+  monitored: boolean;
+  /** false until the backup host has reported anything ("No backups reported yet"). */
+  configured: boolean;
+  recovery_window: BackupRecoveryWindow;
+  last_full: BackupRef | null;
+  last_differential: BackupRef | null;
+  wal: BackupWalStatus;
+  repository: BackupRepository;
+  last_drill: BackupLastDrill | null;
+  /** Days past the overdue threshold measured from the drill interval: null when not overdue. */
+  drill_overdue_days: number | null;
+  next_drill_due_at: string | null;
+  /** Newest report of any kind from the backup host. */
+  reported_at: string | null;
+  /** reported_at older than 2 × report_interval_minutes (P9B-9). */
+  stale: boolean;
+}
+/** Read-only from config (Figma 2158:11887). Bucket and region are shown in full; credentials never (Q404). */
+export interface BackupPolicy {
+  mode: BackupMode;
+  schedule: {
+    /** "Sunday 02:00" */
+    full: string;
+    /** "Daily 02:00 except Sunday" */
+    differential: string;
+    wal_archive_timeout_seconds: number;
+  };
+  timezone: string;
+  retention_days: number;
+  encryption: boolean;
+  repository: { type: string; bucket: string | null; region: string | null };
+  targets: { rpo_seconds: number; rto_seconds: number };
+  drill_interval_days: number;
+  drill_overdue_after_days: number;
+  report_interval_minutes: number;
+  thresholds: { base_backup_max_age_hours: number; wal_max_lag_minutes: number };
+  object_storage: { versioning: boolean; noncurrent_days: number; replicated: boolean };
+  redis: { persistence: string; backed_up: false };
+}
+export interface BackupOverview {
+  summary: BackupSummary;
+  policy: BackupPolicy;
+  /** The three backup rules (BACKUP_ALERT_RULE_KEYS). */
+  alert_rules: AlertRule[];
+  /** Open incidents naming `backups`, newest first (≤ 5). */
+  open_incidents: IncidentSummary[];
+  /** Runbook link target ("docs/deployment/BACKUP-RESTORE.md" or BACKUPS_RUNBOOK_URL). */
+  runbook_url: string;
+}
+
+// ----- Machine reports (internal listener, bearer BACKUP_REPORT_TOKEN; never called by the SPAs) -----
+/** POST /internal/backups/runs — idempotent by run_id. */
+export interface BackupRunReportInput {
+  run_id: string;
+  kind: BackupRunKind;
+  status: BackupRunStatus;
+  started_at: string;
+  finished_at: string;
+  label?: string | null;
+  size_bytes?: number | null;
+  error?: string | null;
+  reporter?: string | null;
+  tool_version?: string | null;
+}
+/** POST /internal/backups/drills — idempotent by run_id. `label`, `passed` and `within_rto` are set by the API. */
+export interface RestoreDrillReportInput {
+  run_id: string;
+  started_at: string;
+  finished_at: string;
+  target_time: string;
+  result: RestoreDrillResult;
+  run_by?: string | null;
+  host?: string | null;
+  restored_from_label?: string | null;
+  recovered_to?: string | null;
+  durations: { restore_seconds?: number | null; wal_replay_seconds?: number | null; verify_seconds?: number | null; total_seconds: number };
+  checks: { key: RestoreDrillCheckKey; passed: boolean; detail?: string | null }[];
+  notes?: string | null;
+  release?: string | null;
+}
+/** POST /internal/backups/status — every 15 min from the backup host (pgbackrest info + pg_stat_archiver). */
+export interface BackupStatusReportInput {
+  reported_at: string;
+  reporter?: string | null;
+  earliest_recovery_at?: string | null;
+  latest_recovery_at?: string | null;
+  repository: { size_bytes: number; full_count: number; differential_count: number; wal_size_bytes: number; encrypted: boolean };
+  archiver?: {
+    last_archived_at?: string | null;
+    last_archived_wal?: string | null;
+    /** Cumulative pg_stat_archiver.failed_count (the API derives failures_24h from successive reports). */
+    failed_count?: number | null;
+    last_failed_at?: string | null;
+    last_failed_wal?: string | null;
+    archive_mode?: 'on' | 'off' | 'always' | null;
+  } | null;
+}
+export const BACKUP_LIMITS = {
+  runIdMax: 80, labelMax: 64, reporterMax: 64, toolVersionMax: 32, errorMax: 200, notesMax: 2000, runByMax: 80,
+  checkDetailMax: 200, secondsMax: 86400, maxAgeDays: 30,
+} as const;
+export const BACKUP_RUN_ID_PATTERN = /^[A-Za-z0-9._:-]{8,80}$/;
+export const WAL_SEGMENT_PATTERN = /^[0-9A-F]{24}$/;
+export type BackupAuditAction = 'backup.tenant_rows_restored';
+export const BACKUP_AUDIT_ACTIONS: readonly BackupAuditAction[] = ['backup.tenant_rows_restored'];
+/** "1.4 GB" style (base 1024, one decimal from KB up; negative = freed, "−1.4 GB"); null → "—". */
+export function formatBackupBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '—';
+  const sign = bytes < 0 ? '−' : '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = Math.abs(bytes);
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return i === 0 ? `${sign}${v} B` : `${sign}${v.toFixed(1)} ${units[i]}`;
 }

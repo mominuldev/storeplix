@@ -322,11 +322,24 @@ Prometheus, an in-app evaluator that opens one incident per firing rule + compon
 Incidents list and detail, status line, nav badge, dashboard card (un-hides Q106); `view_system_health` (all staff),
 `manage_incidents` (super admin, support); SECURITY T48 (S350–S363). Out: status page, merchant notifications,
 per-merchant impact, retry actions, maintenance, PagerDuty/Slack, tracing (Q387, Q392).
+**9b** contract: `docs/development/PHASE-9B-CONTRACT.md` (**contract accepted 2026-11-29**; branch
+`feat/phase-9b-backups-runbooks`; openapi 1.29.0; ADR 0032; Q393–Q408 defaults accepted, Q409 bucket provider, Q410
+managed vs self-run Postgres, Q411 drill owner, Q412 production topology and Q413 passphrase escrow open (defaults in
+effect), Q414 record only): self-run PostgreSQL 16 + pgBackRest — continuous WAL archiving (RPO ≤ 5 min), full Sunday +
+differential daily 02:00 Dhaka, 14-day PITR window, encrypted repository in a separate-account S3-compatible bucket;
+Redis AOF only (not backed up), media bucket versioning; the backup host reports runs, drills and 15-minute status
+snapshots to internal endpoints (`BACKUP_REPORT_TOKEN`, internal listener) into three platform tables; ninth health
+component `backups` and three alert rules (`backup_stale`, `wal_archive_stale`, `restore_drill_overdue`) through the 9a
+evaluator and Prometheus; monthly timed restore drill (`restore-drill.sh` + `backups:verify-restore`, twelve checks,
+DRILL-n, RTO < 1 h); audited one-tenant row recovery from a restored copy; read-only super-admin Backups card, page and
+drill drawer (Figma `2157:11252`); compose `backups` profile and CI `backup-restore` job; runbooks in `docs/deployment/`
+(README, DEPLOY, ROLLBACK, BACKUP-RESTORE, INCIDENT-RESPONSE, ALERTS) with a dry run; SECURITY T49 (S364–S377). Out:
+web-started restores (never), object lock, second region/DR, Redis backups, HA standby, automated drills (Q414).
 | # | Task | Owner | AC |
 |---|---|---|---|
 | 9.1 | Observability: centralized logs, Sentry, metrics dashboards, alerts — ✅ Phase 9a merged to main 2026-11-29 (INFRA/API/WEB/SF/ADMIN; openapi 1.28.0); QA gate PASS (24/24 Playwright, docs/reviews/phase-9a-qa.md); open: Q388–Q391 defaults in effect, Postgres/RLS/race, Sentry DSN and Prometheus forced-fire checks not run locally | QA | Alert on 5xx rate, queue wait, DB CPU |
-| 9.2 | Backups PITR + restore drill | QA | Documented restore < 1 h |
+| 9.2 | Backups PITR + restore drill — 9b contract accepted 2026-11-29 (PHASE-9B-CONTRACT, ADR 0032, openapi 1.29.0), in progress (`feat/phase-9b-backups-runbooks`) | QA | Documented restore < 1 h |
 | 9.3 | Load test (k6): 200 rps storefront, 50 checkouts/min | QA | p95 < 500 ms API, no errors |
 | 9.4 | Security: external pentest, dependency audit, CSP hardening | QA/ARCH | No high findings open |
 | 9.5 | Read replica, audit log partitioning, Redis ISR cache handler | API/QA | — |
-| 9.6 | Runbooks in `docs/deployment/` | ARCH/QA | On-call can deploy/rollback from doc |
+| 9.6 | Runbooks in `docs/deployment/` — 9b contract accepted 2026-11-29 (PHASE-9B-CONTRACT §11), in progress (`feat/phase-9b-backups-runbooks`) | ARCH/QA | On-call can deploy/rollback from doc |

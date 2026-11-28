@@ -1548,6 +1548,36 @@ IX(bucket_start). ~35 rows per 5 minutes (≈ 300k rows at 30 days).
 ### health_probes (`000300`, platform)
 node varchar(64) PK · checked_at timestamptz. One row per API node, UPSERTed by `/health/ready`.
 
+## 5.18 Phase 9b backups (PHASE-9B-CONTRACT §12.3, ADR 0032, migrations `2026_12_17_*`)
+Three **platform** tables (no `tenant_id`, no RLS; listed in `RlsTables::PLATFORM`) written by the backup host's reports
+on the internal listener (`POST /api/v1/internal/backups/{runs,drills,status}`) and read by `health:check` and the
+super admin. App-role grants: **SELECT, INSERT** on all three + `USAGE` on `restore_drill_number_seq`; no UPDATE/DELETE
+(rows are immutable; `backups:prune` runs on `pgsql_admin`). Idempotency: unique `run_id` (insert `ON CONFLICT DO
+NOTHING`, then read). Retention: `archive_check` runs 90 days, status snapshots 7 days, everything else kept. The
+backups themselves live outside the database (pgBackRest repository, PHASE-9B §3).
+
+### backup_runs (`000100`, platform, immutable)
+id · run_id varchar(80) **U** · kind CHECK `IN ('full','differential','expire','archive_check')` · status CHECK `IN
+('succeeded','failed')` · label varchar(64) null · size_bytes bigint null (negative = freed by expire) · error
+varchar(200) null (redacted) · reporter varchar(64) null · tool_version varchar(32) null · started_at · finished_at
+(CHECK `finished_at >= started_at`) · duration_seconds int · created_at. IX(finished_at DESC, id DESC); IX(kind,
+finished_at DESC, id DESC); IX(status, finished_at DESC).
+
+### restore_drills (`000200`, platform, immutable)
+id · run_id varchar(80) **U** · number bigint **U** (sequence `restore_drill_number_seq`, shown `DRILL-0007`; sqlite max +
+1 in the transaction) · started_at · finished_at · target_time · result CHECK `IN ('passed','failed')` · run_by
+varchar(80) null · host varchar(64) null · restored_from_label varchar(64) null · recovered_to null · restore_seconds ·
+wal_replay_seconds · verify_seconds (int null) · total_seconds int · rto_seconds int (policy at receipt) · within_rto bool
+· checks jsonb (array of `{key, passed, detail}`) · checks_passed smallint · checks_total smallint · notes text null
+(CHECK ≤ 2,000 chars, redacted) · release varchar(64) null · created_at. IX(started_at DESC, id DESC); IX(result,
+started_at DESC).
+
+### backup_status_reports (`000300`, platform)
+id · reported_at **U** · reporter varchar(64) null · earliest_recovery_at null · latest_recovery_at null ·
+repo_size_bytes bigint · full_count int · differential_count int · wal_size_bytes bigint · encrypted bool · archiver
+jsonb null (`last_archived_at`, `last_archived_wal`, `failed_count`, `last_failed_at`, `last_failed_wal`,
+`archive_mode`) · created_at. IX(reported_at DESC). ~96 rows/day, kept 7 days.
+
 ## 6. Later-phase tables (Figma-only modules) — brief
 All tenant-owned, same conventions. Designed now so core tables don't need breaking changes.
 
@@ -1572,7 +1602,10 @@ All tenant-owned, same conventions. Designed now so core tables don't need break
 - Composite FK pattern in migrations: `$table->unique(['tenant_id','id']);` on parent; child
   `$table->foreign(['tenant_id','product_id'])->references(['tenant_id','id'])->on('products')`.
 - Seed data idempotent (`updateOrCreate`), dev seed per AGENT-CONTRACTS.md.
-- Backups: PITR (WAL archiving) daily base backup, 14-day retention; monthly restore drill (Phase 9).
+- Backups (Phase 9b, PHASE-9B-CONTRACT §3, ADR 0032): pgBackRest PITR — continuous WAL archiving (RPO ≤ 5 min), full
+  backup weekly (Sunday 02:00 Dhaka) + differential daily, 14-day PITR window, encrypted repository in a separate-account
+  bucket; **monthly** timed restore drill (overdue after 35 days, RTO < 1 h); runs and drills reported into §5.18.
+  Restores follow `docs/deployment/BACKUP-RESTORE.md`; never `migrate:rollback` as a recovery tool.
 - RLS (MULTI-TENANCY §9, ADR 0012; on since 5b-1, §5.2) policies use `tenant_id` only; `store_id` isolation is
   app-level + composite FKs. Every new table with `tenant_id` enables forced RLS in its own create migration and is
   added to `RlsTables::TENANT` in the same change; migrations run as `storeplix_owner` (`--database=pgsql_owner`).

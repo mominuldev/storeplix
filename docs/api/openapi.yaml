@@ -1,8 +1,21 @@
 openapi: 3.1.0
 info:
   title: Store Plix API
-  version: 1.28.0
+  version: 1.29.0
   description: |
+    1.29.0 (2026-11-29, Phase 9b backups / PITR / restore drills; PHASE-9B-CONTRACT.md, ADR 0032; Q393–Q408 defaults
+    accepted, Q409–Q413 open with defaults in effect, Q414 record only). Internal (never public; internal listener only;
+    bearer BACKUP_REPORT_TOKEN — new security scheme backupReportToken): POST /internal/backups/runs and POST
+    /internal/backups/drills (idempotent by run_id: 201 created, 200 replay), POST /internal/backups/status (backup host
+    snapshot every 15 min; 202). Tag admin-observability (read-only, view_system_health): /admin/backups (overview),
+    /admin/backups/runs (cursor; filter[kind], filter[status]), /admin/backups/drills (cursor; filter[result]),
+    /admin/backups/drills/{drill}. HealthComponentKey and MonitoredComponentKey gain `backups`; HealthComponent gains
+    optional `backup` (BackupCardExtras); AlertRuleKey gains backup_stale, wal_archive_stale, restore_drill_overdue.
+    /internal/metrics documents the backup gauges. New parameter RestoreDrillPath. New schemas BackupMode,
+    BackupCardExtras, BackupRunKind, BackupRunStatus, BackupRun, BackupRef, BackupRunListMeta, RestoreDrillResult,
+    RestoreDrillCheckKey, RestoreDrillCheck, RestoreDrillDurations, RestoreDrillSummary, RestoreDrill,
+    RestoreDrillListMeta, BackupRecoveryWindow, WalArchiveState, BackupWalStatus, BackupRepository, BackupLastDrill,
+    BackupSummary, BackupPolicy, BackupOverview, BackupRunReportInput, RestoreDrillReportInput, BackupStatusReportInput.
     1.28.0 (2026-11-28, Phase 9a observability; PHASE-9A-CONTRACT.md, ADR 0031; Q370–Q387 defaults accepted, Q388–Q392
     open). System: GET /health/ready (readiness: database, redis, queue, storage, gotenberg; 200 or 503 not_ready) and
     `X-Request-Id` on every response. Internal (never public): GET /internal/metrics (Prometheus text, bearer
@@ -448,10 +461,10 @@ tags:
   description: 'Phase 8.9c: cross-tenant support queue for platform staff (PHASE-8-9C §9); manage_support'
 - name: internal
   description: 'Phase 6: server-to-server allowlist for on-demand TLS (PHASE-6 §4.3); Phase 9a: Prometheus metrics (PHASE-9A
-    §4.3); not exposed publicly'
+    §4.3); Phase 9b: backup run, drill and status reports (PHASE-9B §4); not exposed publicly'
 - name: admin-observability
   description: 'Phase 9a: integration health, queues, alert rules and incidents for platform staff (PHASE-9A §5–§7);
-    view_system_health, writes manage_incidents'
+    view_system_health, writes manage_incidents. Phase 9b: read-only backups overview, runs and restore drills (PHASE-9B §7)'
 paths:
   /health:
     get:
@@ -27804,8 +27817,12 @@ paths:
         http_request_duration_seconds{route} (histogram), queue_size{queue}, queue_oldest_job_age_seconds{queue},
         failed_jobs_total{queue}, scheduler_heartbeat_timestamp_seconds, provider_calls_total{provider,outcome},
         provider_call_duration_seconds{provider} (histogram), component_status{component,status}, redis_memory_used_ratio,
-        alert_rule_firing{rule,component}, build_info{version,release}. No tenant, store or user label. Throttle
-        `metrics` 60/min per IP.'
+        alert_rule_firing{rule,component}, build_info{version,release}. Phase 9b (PHASE-9B §6.3):
+        backups_monitored, backup_last_success_timestamp_seconds{kind} (kind full | differential | archive_check |
+        restore_drill), backup_last_run_failed{kind}, backup_last_report_timestamp_seconds,
+        wal_last_archived_timestamp_seconds, wal_archive_failing, backup_repo_size_bytes,
+        restore_drill_duration_seconds. No tenant, store or user label. Throttle `metrics` 60/min
+        per IP.'
       security:
       - metricsToken: []
       responses:
@@ -27823,6 +27840,156 @@ paths:
                 $ref: '#/components/schemas/ApiError'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /internal/backups/runs:
+    post:
+      tags:
+      - internal
+      summary: Report a backup run
+      operationId: reportInternalBackupRun
+      description: 'PHASE-9B §4.2 (P9B-7, P9B-8). Sent by `infrastructure/backup/report-run.sh` after every pgBackRest
+        full, differential, expire or check run. Idempotent by `run_id` (201 first time; 200 with the stored row on a
+        replay, nothing changes). `error` is truncated and redacted before it is stored. Requires `Authorization: Bearer <BACKUP_REPORT_TOKEN>` (constant-time
+        compare; empty token → 404). Served only on the internal Nginx listener `:8001` (the public Nginx answers 404 for
+        `/api/v1/internal/`). Body ≤ 64 KB. Throttle `backup-report` 60/min per IP. No session, no tenant header.'
+      security:
+      - backupReportToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackupRunReportInput'
+      responses:
+        '201':
+          description: Stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/BackupRun'
+        '200':
+          description: Replay of a known run_id (stored row returned unchanged)
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/BackupRun'
+        '401':
+          description: Missing or wrong bearer token (code `unauthenticated`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          description: Body larger than 64 KB (Nginx)
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /internal/backups/drills:
+    post:
+      tags:
+      - internal
+      summary: Report a restore drill
+      operationId: reportInternalRestoreDrill
+      description: 'PHASE-9B §4.3 (P9B-14 – P9B-17). Sent by `infrastructure/backup/restore-drill.sh` at the end of a
+        drill (passed or failed). The API assigns DRILL-n, sets check labels, recomputes `within_rto` from
+        `durations.total_seconds` and forces `result = failed` when any check failed. Idempotent by `run_id`. `notes` is
+        redacted. Requires `Authorization: Bearer <BACKUP_REPORT_TOKEN>` (constant-time
+        compare; empty token → 404). Served only on the internal Nginx listener `:8001` (the public Nginx answers 404 for
+        `/api/v1/internal/`). Body ≤ 64 KB. Throttle `backup-report` 60/min per IP. No session, no tenant header.'
+      security:
+      - backupReportToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreDrillReportInput'
+      responses:
+        '201':
+          description: Stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/RestoreDrill'
+        '200':
+          description: Replay of a known run_id (stored row returned unchanged)
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/RestoreDrill'
+        '401':
+          description: Missing or wrong bearer token (code `unauthenticated`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          description: Body larger than 64 KB (Nginx)
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /internal/backups/status:
+    post:
+      tags:
+      - internal
+      summary: Report backup host status
+      operationId: reportInternalBackupStatus
+      description: 'PHASE-9B §4.4 (P9B-9). Snapshot from `infrastructure/backup/report-status.sh` every 15 min:
+        `pgbackrest info` (recovery window, repository size and counts, encryption) and `pg_stat_archiver` read on the DB
+        host. Drives `reported_at` / `stale`, the repository tile and WAL failures over 24 h. Not idempotent by key:
+        snapshots older than the newest stored one are ignored (202 either way). Requires `Authorization: Bearer <BACKUP_REPORT_TOKEN>` (constant-time
+        compare; empty token → 404). Served only on the internal Nginx listener `:8001` (the public Nginx answers 404 for
+        `/api/v1/internal/`). Body ≤ 64 KB. Throttle `backup-report` 60/min per IP. No session, no tenant header.'
+      security:
+      - backupReportToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackupStatusReportInput'
+      responses:
+        '202':
+          description: Accepted (stored, or ignored as older than the newest snapshot)
+        '401':
+          description: Missing or wrong bearer token (code `unauthenticated`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          description: Body larger than 64 KB (Nginx)
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
         '429':
           $ref: '#/components/responses/RateLimited'
   /admin/health:
@@ -28240,8 +28407,186 @@ paths:
           $ref: '#/components/responses/AdminForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /admin/backups:
+    get:
+      tags:
+      - admin-observability
+      summary: Backups overview
+      operationId: getAdminBackupsOverview
+      description: 'PHASE-9B §7.1 (Figma 2158:11503). `view_system_health` (every staff role). Summary (status and reasons,
+        recoverable window, last full / differential, WAL archive, repository, last drill, drill overdue, reported_at /
+        stale), the read-only policy from config (bucket and region in full; credentials, endpoint and passphrase
+        never), the three backup alert rules, open incidents on `backups` and the runbook link. Read-only: no restore,
+        drill or trigger action exists on the API. Throttle `admin-health` 60/min per staff; cached 15 s.'
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/BackupOverview'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/backups/runs:
+    get:
+      tags:
+      - admin-observability
+      summary: Backup runs
+      operationId: listAdminBackupRuns
+      description: 'PHASE-9B §7.2 (Figma 2158:11571). `view_system_health`. Newest `finished_at` first (`finished_at DESC, id DESC`); cursor pagination (25 by default, ≤ 100); `meta.total` counts the filtered set.'
+      security:
+      - sessionCookie: []
+      parameters:
+      - in: query
+        name: filter[kind]
+        required: false
+        schema:
+          $ref: '#/components/schemas/BackupRunKind'
+      - in: query
+        name: filter[status]
+        required: false
+        schema:
+          $ref: '#/components/schemas/BackupRunStatus'
+      - in: query
+        name: cursor
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: per_page
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/BackupRun'
+                  meta:
+                    $ref: '#/components/schemas/BackupRunListMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/backups/drills:
+    get:
+      tags:
+      - admin-observability
+      summary: Restore drills
+      operationId: listAdminRestoreDrills
+      description: 'PHASE-9B §7.3 (Figma 2158:12014). `view_system_health`. Newest `started_at` first; cursor pagination (25, ≤ 100).'
+      security:
+      - sessionCookie: []
+      parameters:
+      - in: query
+        name: filter[result]
+        required: false
+        schema:
+          $ref: '#/components/schemas/RestoreDrillResult'
+      - in: query
+        name: cursor
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: per_page
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RestoreDrillSummary'
+                  meta:
+                    $ref: '#/components/schemas/RestoreDrillListMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/backups/drills/{drill}:
+    parameters:
+    - $ref: '#/components/parameters/RestoreDrillPath'
+    get:
+      tags:
+      - admin-observability
+      summary: Restore drill
+      operationId: getAdminRestoreDrill
+      description: 'PHASE-9B §7.4 (drawer Figma 2159:12259, failed 2159:12908). `view_system_health`. Unknown or malformed
+        id → 404.'
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/RestoreDrill'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 components:
   parameters:
+    RestoreDrillPath:
+      in: path
+      name: drill
+      required: true
+      schema:
+        $ref: '#/components/schemas/Ulid'
     IncidentPath:
       in: path
       name: incident
@@ -28845,6 +29190,11 @@ components:
       type: http
       scheme: bearer
       description: 'Phase 9a: METRICS_TOKEN for GET /internal/metrics only (Prometheus scrape); never a user credential.'
+    backupReportToken:
+      type: http
+      scheme: bearer
+      description: 'Phase 9b: BACKUP_REPORT_TOKEN for POST /internal/backups/runs only (backup host reporter); ≥ 32 chars
+        in production; never a user credential.'
     sessionCookie:
       type: apiKey
       in: cookie
@@ -55326,8 +55676,9 @@ components:
       default: 24h
     HealthComponentKey:
       type: string
-      enum: [api, storefront, merchant_dashboard, scheduler, postgres, redis, gotenberg, object_storage, steadfast, pathao,
-        redx, bkash, sslcommerz, nagad, sms, email, meta, google_merchant, cloudflare, anthropic]
+      description: '`backups` (Phase 9b) is shown only when BACKUPS_MONITORED is true.'
+      enum: [api, storefront, merchant_dashboard, scheduler, postgres, redis, gotenberg, object_storage, backups, steadfast,
+        pathao, redx, bkash, sslcommerz, nagad, sms, email, meta, google_merchant, cloudflare, anthropic]
     QueueName:
       type: string
       enum: [default, media, notifications, sms, webhooks, webhooks-out, tracking, documents, bulk, campaigns, automations,
@@ -55335,7 +55686,7 @@ components:
     MonitoredComponentKey:
       type: string
       description: A HealthComponentKey or `queue:{QueueName}` (e.g. `queue:sms`).
-      pattern: ^(api|storefront|merchant_dashboard|scheduler|postgres|redis|gotenberg|object_storage|steadfast|pathao|redx|bkash|sslcommerz|nagad|sms|email|meta|google_merchant|cloudflare|anthropic|queue:(default|media|notifications|sms|webhooks|webhooks-out|tracking|documents|bulk|campaigns|automations|domains|billing|feeds|ai))$
+      pattern: ^(api|storefront|merchant_dashboard|scheduler|postgres|redis|gotenberg|object_storage|backups|steadfast|pathao|redx|bkash|sslcommerz|nagad|sms|email|meta|google_merchant|cloudflare|anthropic|queue:(default|media|notifications|sms|webhooks|webhooks-out|tracking|documents|bulk|campaigns|automations|domains|billing|feeds|ai))$
     HealthMetric:
       type: object
       required: [key, label, value, unit, tone]
@@ -55368,6 +55719,11 @@ components:
       required: [key, name, group, kind, subtitle, status, status_reason, uptime_percent, sparkline, metrics, last_checked_at,
         open_incident_id, merchants_connected]
       properties:
+        backup:
+          description: Phase 9b, `backups` card only.
+          oneOf:
+          - $ref: '#/components/schemas/BackupCardExtras'
+          - type: 'null'
         key:
           $ref: '#/components/schemas/HealthComponentKey'
         name:
@@ -55520,7 +55876,8 @@ components:
             $ref: '#/components/schemas/QueueHealth'
     AlertRuleKey:
       type: string
-      enum: [api_5xx_rate, api_p95_latency, queue_wait, db_cpu, redis_memory, scheduler_heartbeat, provider_down]
+      enum: [api_5xx_rate, api_p95_latency, queue_wait, db_cpu, redis_memory, scheduler_heartbeat, provider_down, backup_stale,
+        wal_archive_stale, restore_drill_overdue]
     AlertRule:
       type: object
       required: [key, name, condition, state, firing_components, since]
@@ -55955,3 +56312,556 @@ components:
           $ref: '#/components/schemas/PlatformRole'
         is_you:
           type: boolean
+    BackupMode:
+      type: string
+      description: pgbackrest = self-run Postgres 16 with pgBackRest; managed = provider PITR (only drills are reported).
+      enum: [pgbackrest, managed]
+    BackupCardExtras:
+      type: object
+      required: [recovery_window_days, last_drill_result]
+      properties:
+        recovery_window_days:
+          type: [number, 'null']
+        last_drill_result:
+          oneOf:
+          - $ref: '#/components/schemas/RestoreDrillResult'
+          - type: 'null'
+    BackupRunKind:
+      type: string
+      description: full / differential = base backups (no differential on Sundays); expire = explicit retention pass;
+        archive_check = pgbackrest check (WAL push round trip).
+      enum: [full, differential, expire, archive_check]
+    BackupRunStatus:
+      type: string
+      enum: [succeeded, failed]
+    BackupRun:
+      type: object
+      required: [id, kind, label, description, started_at, finished_at, duration_seconds, size_bytes, status, error]
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        kind:
+          $ref: '#/components/schemas/BackupRunKind'
+        label:
+          type: [string, 'null']
+        description:
+          type: [string, 'null']
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        duration_seconds:
+          type: integer
+        size_bytes:
+          type: [integer, 'null']
+          format: int64
+          description: Bytes added to the repository; negative = freed (expire).
+        status:
+          $ref: '#/components/schemas/BackupRunStatus'
+        error:
+          type: [string, 'null']
+          maxLength: 200
+    BackupRef:
+      type: object
+      required: [id, label, started_at, finished_at, duration_seconds, size_bytes]
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        label:
+          type: [string, 'null']
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        duration_seconds:
+          type: integer
+        size_bytes:
+          type: [integer, 'null']
+          format: int64
+    BackupRunListMeta:
+      allOf:
+      - $ref: '#/components/schemas/CursorMeta'
+      - type: object
+        required: [total]
+        properties:
+          total:
+            type: integer
+    RestoreDrillResult:
+      type: string
+      enum: [passed, failed]
+    RestoreDrillCheckKey:
+      type: string
+      enum: [migrations_current, rls_enabled, roles_present, row_counts_sane, latest_row_before_target, tenant_reads_isolated,
+        foreign_keys_valid, sequences_ahead, extensions_present, media_references_resolve, api_boots, within_rto]
+    RestoreDrillCheck:
+      type: object
+      required: [key, label, passed, detail]
+      properties:
+        key:
+          $ref: '#/components/schemas/RestoreDrillCheckKey'
+        label:
+          type: string
+        passed:
+          type: boolean
+        detail:
+          type: [string, 'null']
+          maxLength: 200
+    RestoreDrillDurations:
+      type: object
+      required: [restore_seconds, wal_replay_seconds, verify_seconds, total_seconds]
+      properties:
+        restore_seconds:
+          type: [integer, 'null']
+        wal_replay_seconds:
+          type: [integer, 'null']
+        verify_seconds:
+          type: [integer, 'null']
+        total_seconds:
+          type: integer
+          description: Wall clock incl. provisioning (measured RTO); ≥ the sum of the parts.
+    RestoreDrillSummary:
+      type: object
+      required: [id, number, reference, started_at, finished_at, target_time, run_by, host, durations, target_seconds, result,
+        checks_passed, checks_total]
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        number:
+          type: integer
+        reference:
+          type: string
+          description: DRILL-0007
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        target_time:
+          type: string
+          format: date-time
+        run_by:
+          type: [string, 'null']
+        host:
+          type: [string, 'null']
+        durations:
+          $ref: '#/components/schemas/RestoreDrillDurations'
+        target_seconds:
+          type: integer
+        result:
+          $ref: '#/components/schemas/RestoreDrillResult'
+        checks_passed:
+          type: integer
+        checks_total:
+          type: integer
+    RestoreDrill:
+      allOf:
+      - $ref: '#/components/schemas/RestoreDrillSummary'
+      - type: object
+        required: [restored_from_label, recovered_to, checks, notes, release, report_source, received_at]
+        properties:
+          restored_from_label:
+            type: [string, 'null']
+          recovered_to:
+            type: [string, 'null']
+            format: date-time
+          checks:
+            type: array
+            items:
+              $ref: '#/components/schemas/RestoreDrillCheck'
+          notes:
+            type: [string, 'null']
+          release:
+            type: [string, 'null']
+          report_source:
+            type: string
+          received_at:
+            type: string
+            format: date-time
+    RestoreDrillListMeta:
+      allOf:
+      - $ref: '#/components/schemas/CursorMeta'
+      - type: object
+        required: [total]
+        properties:
+          total:
+            type: integer
+    BackupRecoveryWindow:
+      type: object
+      required: [earliest_at, latest_at, days]
+      properties:
+        earliest_at:
+          type: [string, 'null']
+          format: date-time
+        latest_at:
+          type: [string, 'null']
+          format: date-time
+        days:
+          type: [number, 'null']
+    WalArchiveState:
+      type: string
+      enum: [ok, stale, failing, 'off', unknown]
+    BackupWalStatus:
+      type: object
+      required: [state, last_archived_at, lag_seconds, failures_24h, last_failure_message]
+      properties:
+        state:
+          $ref: '#/components/schemas/WalArchiveState'
+        last_archived_at:
+          type: [string, 'null']
+          format: date-time
+        lag_seconds:
+          type: [integer, 'null']
+        failures_24h:
+          type: [integer, 'null']
+        last_failure_message:
+          type: [string, 'null']
+    BackupRepository:
+      type: object
+      required: [size_bytes, full_count, differential_count, wal_size_bytes, encrypted]
+      properties:
+        size_bytes:
+          type: [integer, 'null']
+          format: int64
+        full_count:
+          type: [integer, 'null']
+        differential_count:
+          type: [integer, 'null']
+        wal_size_bytes:
+          type: [integer, 'null']
+          format: int64
+        encrypted:
+          type: boolean
+    BackupLastDrill:
+      type: object
+      required: [id, number, started_at, duration_seconds, result, checks_passed, checks_total]
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        number:
+          type: integer
+        started_at:
+          type: string
+          format: date-time
+        duration_seconds:
+          type: integer
+        result:
+          $ref: '#/components/schemas/RestoreDrillResult'
+        checks_passed:
+          type: integer
+        checks_total:
+          type: integer
+    BackupSummary:
+      type: object
+      required: [status, status_reasons, mode, monitored, configured, recovery_window, last_full, last_differential, wal,
+        repository, last_drill, drill_overdue_days, next_drill_due_at, reported_at, stale]
+      properties:
+        status:
+          $ref: '#/components/schemas/HealthComponentStatus'
+        status_reasons:
+          type: array
+          items:
+            type: string
+        mode:
+          $ref: '#/components/schemas/BackupMode'
+        monitored:
+          type: boolean
+        configured:
+          type: boolean
+        recovery_window:
+          $ref: '#/components/schemas/BackupRecoveryWindow'
+        last_full:
+          oneOf:
+          - $ref: '#/components/schemas/BackupRef'
+          - type: 'null'
+        last_differential:
+          oneOf:
+          - $ref: '#/components/schemas/BackupRef'
+          - type: 'null'
+        wal:
+          $ref: '#/components/schemas/BackupWalStatus'
+        repository:
+          $ref: '#/components/schemas/BackupRepository'
+        last_drill:
+          oneOf:
+          - $ref: '#/components/schemas/BackupLastDrill'
+          - type: 'null'
+        drill_overdue_days:
+          type: [integer, 'null']
+        next_drill_due_at:
+          type: [string, 'null']
+          format: date-time
+        reported_at:
+          type: [string, 'null']
+          format: date-time
+        stale:
+          type: boolean
+    BackupPolicy:
+      type: object
+      description: Read-only from config. Bucket and region in full; credentials, endpoint and passphrase never.
+      required: [mode, schedule, timezone, retention_days, encryption, repository, targets, drill_interval_days,
+        drill_overdue_after_days, report_interval_minutes, thresholds, object_storage, redis]
+      properties:
+        mode:
+          $ref: '#/components/schemas/BackupMode'
+        schedule:
+          type: object
+          required: [full, differential, wal_archive_timeout_seconds]
+          properties:
+            full:
+              type: string
+            differential:
+              type: string
+            wal_archive_timeout_seconds:
+              type: integer
+        timezone:
+          type: string
+        retention_days:
+          type: integer
+        encryption:
+          type: boolean
+        repository:
+          type: object
+          required: [type, bucket, region]
+          properties:
+            type:
+              type: string
+            bucket:
+              type: [string, 'null']
+            region:
+              type: [string, 'null']
+        targets:
+          type: object
+          required: [rpo_seconds, rto_seconds]
+          properties:
+            rpo_seconds:
+              type: integer
+            rto_seconds:
+              type: integer
+        drill_interval_days:
+          type: integer
+        drill_overdue_after_days:
+          type: integer
+        report_interval_minutes:
+          type: integer
+        thresholds:
+          type: object
+          required: [base_backup_max_age_hours, wal_max_lag_minutes]
+          properties:
+            base_backup_max_age_hours:
+              type: integer
+            wal_max_lag_minutes:
+              type: integer
+        object_storage:
+          type: object
+          required: [versioning, noncurrent_days, replicated]
+          properties:
+            versioning:
+              type: boolean
+            noncurrent_days:
+              type: integer
+            replicated:
+              type: boolean
+        redis:
+          type: object
+          required: [persistence, backed_up]
+          properties:
+            persistence:
+              type: string
+            backed_up:
+              type: boolean
+              enum: [false]
+    BackupOverview:
+      type: object
+      required: [summary, policy, alert_rules, open_incidents, runbook_url]
+      properties:
+        summary:
+          $ref: '#/components/schemas/BackupSummary'
+        policy:
+          $ref: '#/components/schemas/BackupPolicy'
+        alert_rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlertRule'
+        open_incidents:
+          type: array
+          maxItems: 5
+          items:
+            $ref: '#/components/schemas/IncidentSummary'
+        runbook_url:
+          type: string
+    BackupRunReportInput:
+      type: object
+      description: PHASE-9B §4.2. Unknown keys ignored.
+      required: [run_id, kind, status, started_at, finished_at]
+      properties:
+        run_id:
+          type: string
+          pattern: ^[A-Za-z0-9._:-]{8,80}$
+        kind:
+          $ref: '#/components/schemas/BackupRunKind'
+        status:
+          $ref: '#/components/schemas/BackupRunStatus'
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+          description: ≥ started_at, ≤ now + 5 min, ≥ now − 30 days.
+        label:
+          type: [string, 'null']
+          maxLength: 64
+          pattern: ^[0-9A-Za-z_-]+$
+        size_bytes:
+          type: [integer, 'null']
+          format: int64
+        error:
+          type: [string, 'null']
+          maxLength: 2000
+          description: Truncated to 200 chars and redacted before it is stored.
+        reporter:
+          type: [string, 'null']
+          maxLength: 64
+          pattern: ^[A-Za-z0-9._-]+$
+        tool_version:
+          type: [string, 'null']
+          maxLength: 32
+    RestoreDrillReportInput:
+      type: object
+      description: PHASE-9B §4.3. Unknown keys ignored; one entry per check key (duplicates → 422).
+      required: [run_id, started_at, finished_at, target_time, result, durations, checks]
+      properties:
+        run_id:
+          type: string
+          pattern: ^[A-Za-z0-9._:-]{8,80}$
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        target_time:
+          type: string
+          format: date-time
+          description: ≤ started_at.
+        result:
+          $ref: '#/components/schemas/RestoreDrillResult'
+        run_by:
+          type: [string, 'null']
+          maxLength: 80
+        host:
+          type: [string, 'null']
+          maxLength: 64
+          pattern: ^[A-Za-z0-9._-]+$
+        restored_from_label:
+          type: [string, 'null']
+          maxLength: 64
+        recovered_to:
+          type: [string, 'null']
+          format: date-time
+        durations:
+          type: object
+          required: [total_seconds]
+          properties:
+            restore_seconds:
+              type: [integer, 'null']
+              minimum: 0
+              maximum: 86400
+            wal_replay_seconds:
+              type: [integer, 'null']
+              minimum: 0
+              maximum: 86400
+            verify_seconds:
+              type: [integer, 'null']
+              minimum: 0
+              maximum: 86400
+            total_seconds:
+              type: integer
+              minimum: 0
+              maximum: 86400
+        checks:
+          type: array
+          maxItems: 12
+          items:
+            type: object
+            required: [key, passed]
+            properties:
+              key:
+                $ref: '#/components/schemas/RestoreDrillCheckKey'
+              passed:
+                type: boolean
+              detail:
+                type: [string, 'null']
+                maxLength: 200
+        notes:
+          type: [string, 'null']
+          maxLength: 2000
+        release:
+          type: [string, 'null']
+          maxLength: 64
+    BackupStatusReportInput:
+      type: object
+      description: PHASE-9B §4.4. Unknown keys ignored.
+      required: [reported_at, repository]
+      properties:
+        reported_at:
+          type: string
+          format: date-time
+        reporter:
+          type: [string, 'null']
+          maxLength: 64
+          pattern: ^[A-Za-z0-9._-]+$
+        earliest_recovery_at:
+          type: [string, 'null']
+          format: date-time
+        latest_recovery_at:
+          type: [string, 'null']
+          format: date-time
+        repository:
+          type: object
+          required: [size_bytes, full_count, differential_count, wal_size_bytes, encrypted]
+          properties:
+            size_bytes:
+              type: integer
+              minimum: 0
+              format: int64
+            full_count:
+              type: integer
+              minimum: 0
+            differential_count:
+              type: integer
+              minimum: 0
+            wal_size_bytes:
+              type: integer
+              minimum: 0
+              format: int64
+            encrypted:
+              type: boolean
+        archiver:
+          oneOf:
+          - type: 'null'
+          - type: object
+            properties:
+              last_archived_at:
+                type: [string, 'null']
+                format: date-time
+              last_archived_wal:
+                type: [string, 'null']
+                pattern: ^[0-9A-F]{24}$
+              failed_count:
+                type: [integer, 'null']
+                minimum: 0
+              last_failed_at:
+                type: [string, 'null']
+                format: date-time
+              last_failed_wal:
+                type: [string, 'null']
+                pattern: ^[0-9A-F]{24}$
+              archive_mode:
+                type: [string, 'null']
+                enum: ['on', 'off', always, null]

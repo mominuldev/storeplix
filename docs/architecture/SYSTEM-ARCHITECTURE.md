@@ -127,3 +127,18 @@ logical DBs for cache vs queues. Storefront HTML cached at Cloudflare edge with 
   down) in `config/observability.php`, mirrored in Prometheus rules (paging path) and evaluated in-app every minute,
   which opens one platform incident per firing rule + component. Staff work incidents in the super admin
   (`view_system_health`, `manage_incidents`).
+
+## 9. Backups and recovery (decided in Phase 9b: PHASE-9B-CONTRACT, ADR 0032)
+- **PostgreSQL** (system of record): self-run 16 with **pgBackRest** (managed provider PITR is the documented
+  alternative, Q410) — continuous WAL archiving (`archive_timeout` 60 s, RPO ≤ 5 min), full backup Sunday + differential
+  daily at 02:00 Asia/Dhaka, 14-day PITR window, repository in an S3-compatible bucket in a **separate account**,
+  encrypted (aes-256-cbc). RTO target < 1 h, proven by a **monthly timed restore drill** into a scratch database with
+  twelve checks (`backups:verify-restore`).
+- **Reporting:** the backup host posts every run, drill and a 15-minute status snapshot to internal endpoints
+  (`BACKUP_REPORT_TOKEN`, internal Nginx listener only). The API turns them into the `backups` health component and three
+  alert rules (base backup > 26 h, WAL failing/lag > 10 min, drill > 35 days) that open incidents like any 9a rule; staff
+  see a read-only Backups page. No backup or restore can be started from any web surface.
+- **Redis** is not backed up (AOF everysec); its loss costs queued jobs, sessions and caches, recovered by scheduled
+  sweeps. **Object storage** uses bucket versioning (30 days) and replication to the backup account.
+- **Runbooks:** `docs/deployment/` (DEPLOY, ROLLBACK, BACKUP-RESTORE, INCIDENT-RESPONSE, ALERTS) for on-call;
+  RUNBOOK.md is the per-phase reference.
