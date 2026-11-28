@@ -1,8 +1,24 @@
 openapi: 3.1.0
 info:
   title: Store Plix API
-  version: 1.27.1
+  version: 1.28.0
   description: |
+    1.28.0 (2026-11-28, Phase 9a observability; PHASE-9A-CONTRACT.md, ADR 0031; Q370–Q387 defaults accepted, Q388–Q392
+    open). System: GET /health/ready (readiness: database, redis, queue, storage, gotenberg; 200 or 503 not_ready) and
+    `X-Request-Id` on every response. Internal (never public): GET /internal/metrics (Prometheus text, bearer
+    METRICS_TOKEN; new security scheme metricsToken). New tag admin-observability (platform permissions
+    view_system_health — every staff role — and manage_incidents — super_admin, support): /admin/health (overview by
+    range), /admin/health/summary, /admin/incidents (list, cursor; POST open), /admin/incidents/owners,
+    /admin/incidents/{incident} (GET, PATCH edit details), /updates, /notes, /resolve, /metrics. PlatformPermission gains
+    view_system_health and manage_incidents. New response IncidentConflict (409 incident_conflict | incident_resolved).
+    New parameter IncidentPath. New schemas ReadinessCheck, ReadinessStatus, HealthComponentStatus, HealthComponentGroup,
+    HealthComponentKind, HealthRange, HealthComponentKey, QueueName, MonitoredComponentKey, HealthMetric,
+    HealthSparkPoint, HealthComponent, HealthComponentGroupBlock, HealthStatusCounts, HealthWorstComponent,
+    HealthSummaryRow, HealthSummary, QueueHealth, QueueHealthBlock, AlertRuleKey, AlertRule, HealthIncidentStats,
+    HealthLinks, HealthOverview, IncidentSeverity, IncidentStatus, IncidentOpenStatus, IncidentCause,
+    IncidentComponentRef, IncidentSummary, IncidentStep, IncidentUpdate, Incident, IncidentListStats,
+    IncidentSeverityCounts, IncidentListMeta, IncidentMetricPoint, IncidentMetrics, OpenIncidentInput,
+    UpdateIncidentInput, PostIncidentUpdateInput, AddIncidentNoteInput, ResolveIncidentInput, IncidentOwnerOption.
     1.27.1 (2026-11-28, Phase 8.9d part B): documents the public signed GET /ai-photos/{media}/download
     (AI photo results, 30 minutes); no shape changes.
     1.27.0 (2026-11-28, Phase 8.9d integrations — tracking, product feeds, Nagad, AI; PHASE-8-9D-CONTRACT.md, ADR 0030;
@@ -431,7 +447,11 @@ tags:
 - name: admin-support
   description: 'Phase 8.9c: cross-tenant support queue for platform staff (PHASE-8-9C §9); manage_support'
 - name: internal
-  description: 'Phase 6: server-to-server allowlist for on-demand TLS (PHASE-6 §4.3); not exposed publicly'
+  description: 'Phase 6: server-to-server allowlist for on-demand TLS (PHASE-6 §4.3); Phase 9a: Prometheus metrics (PHASE-9A
+    §4.3); not exposed publicly'
+- name: admin-observability
+  description: 'Phase 9a: integration health, queues, alert rules and incidents for platform staff (PHASE-9A §5–§7);
+    view_system_health, writes manage_incidents'
 paths:
   /health:
     get:
@@ -27726,8 +27746,508 @@ paths:
           $ref: '#/components/responses/AdminForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /health/ready:
+    get:
+      tags:
+      - system
+      summary: Readiness
+      operationId: getReadiness
+      description: 'PHASE-9A §4.2 (P9A-10). Checks the database (write + read on `health_probes` through the app connection),
+        Redis (cache + queue connections), the queue connection, object storage (put/get/delete, result cached 30 s per
+        node) and Gotenberg when the PDF driver is `gotenberg` (cached 30 s), each with a 2 s timeout. 200 when every check
+        is `ok` or `skipped`, else 503 `not_ready` with `details.checks`. Names, outcomes and durations only — never hosts,
+        DSNs or exception text. Throttle `health-ready` 120/min per IP. `Cache-Control: no-store`. Every API response
+        carries `X-Request-Id` (an inbound value matching `^[A-Za-z0-9._-]{8,64}$` is kept, else a new ULID).'
+      security: []
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ReadinessStatus'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          description: 'Not ready (code `not_ready`; `details.checks`: ReadinessCheck[])'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                error:
+                  code: not_ready
+                  message: The service is not ready.
+                  details:
+                    checks:
+                    - name: database
+                      status: ok
+                      duration_ms: 4
+                    - name: redis
+                      status: fail
+                      duration_ms: 2000
+  /internal/metrics:
+    get:
+      tags:
+      - internal
+      summary: Prometheus metrics
+      operationId: getInternalMetrics
+      description: 'PHASE-9A §4.3 (P9A-11–P9A-13). Prometheus text exposition (`text/plain; version=0.0.4`), not the JSON
+        envelope. Requires `Authorization: Bearer <METRICS_TOKEN>` (constant-time compare); an empty METRICS_TOKEN disables
+        the route (404). Never exposed through the public Nginx (`/api/v1/internal/` answers 404 there); Prometheus scrapes
+        the internal listener. Families (prefix `storeplix_`): http_requests_total{route,method,status_class},
+        http_request_duration_seconds{route} (histogram), queue_size{queue}, queue_oldest_job_age_seconds{queue},
+        failed_jobs_total{queue}, scheduler_heartbeat_timestamp_seconds, provider_calls_total{provider,outcome},
+        provider_call_duration_seconds{provider} (histogram), component_status{component,status}, redis_memory_used_ratio,
+        alert_rule_firing{rule,component}, build_info{version,release}. No tenant, store or user label. Throttle
+        `metrics` 60/min per IP.'
+      security:
+      - metricsToken: []
+      responses:
+        '200':
+          description: Metrics
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          description: Missing or wrong bearer token (code `unauthenticated`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/health:
+    get:
+      tags:
+      - admin-observability
+      summary: Integration health overview
+      operationId: getAdminHealthOverview
+      description: 'PHASE-9A §5.5 (Figma 2149:10653). Platform permission `view_system_health` (every staff role). Groups of
+        components (internal checks + passive provider health), queues, read-only alert rules, incidents of the last 7 days
+        and stats. `range` sets the uptime and sparkline window. Throttle `admin-health` 60/min per staff.'
+      security:
+      - sessionCookie: []
+      parameters:
+      - in: query
+        name: range
+        required: false
+        schema:
+          $ref: '#/components/schemas/HealthRange'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/HealthOverview'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/health/summary:
+    get:
+      tags:
+      - admin-observability
+      summary: Health summary
+      operationId: getAdminHealthSummary
+      description: 'PHASE-9A §5.3. `view_system_health`. Sidebar status line, status banner, nav badge (open incidents) and
+        the dashboard card; polled every 60 s. Served from Redis (falls back to the latest samples with `stale: true` when
+        Redis is unreachable). Throttle `admin-health` 60/min per staff.'
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/HealthSummary'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/incidents:
+    get:
+      tags:
+      - admin-observability
+      summary: Incidents
+      operationId: listAdminIncidents
+      description: 'PHASE-9A §7.2 (Figma 2152:11027). `view_system_health`. Newest `started_at` first; cursor pagination
+        (25 by default, ≤ 100). `filter[status]` ongoing | resolved (omit = all), `filter[severity]`. Meta carries tab and
+        severity counts and the stat tiles.'
+      security:
+      - sessionCookie: []
+      parameters:
+      - in: query
+        name: filter[status]
+        required: false
+        schema:
+          type: string
+          enum:
+          - ongoing
+          - resolved
+      - in: query
+        name: filter[severity]
+        required: false
+        schema:
+          $ref: '#/components/schemas/IncidentSeverity'
+      - in: query
+        name: cursor
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: per_page
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/IncidentSummary'
+                  meta:
+                    $ref: '#/components/schemas/IncidentListMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      tags:
+      - admin-observability
+      summary: Open an incident
+      operationId: openAdminIncident
+      description: 'PHASE-9A §7.3 (Figma 2153:11184). `manage_incidents` (super_admin, support). Owner = you, `opened_by` =
+        you, `started_at` = now; first timeline entry kind `status_change` with `body`. Emails the on-call recipients.
+        Audited `incident.opened`. Throttle `admin-incident-write` 30/min per staff.'
+      security:
+      - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenIncidentInput'
+      responses:
+        '201':
+          description: Opened
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Incident'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/incidents/owners:
+    get:
+      tags:
+      - admin-observability
+      summary: Possible incident owners
+      operationId: listAdminIncidentOwners
+      description: PHASE-9A §7.4. `manage_incidents`. Active staff holding `manage_incidents`, you first.
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/IncidentOwnerOption'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+  /admin/incidents/{incident}:
+    parameters:
+    - $ref: '#/components/parameters/IncidentPath'
+    get:
+      tags:
+      - admin-observability
+      summary: Incident
+      operationId: getAdminIncident
+      description: PHASE-9A §7.1 (Figma 2151:11595). `view_system_health`. Includes the stepper and the full timeline (oldest
+        first, notes included).
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Incident'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags:
+      - admin-observability
+      summary: Edit incident details
+      operationId: updateAdminIncident
+      description: 'PHASE-9A §7.4. `manage_incidents`. Title, severity, components, owner (active staff with
+        `manage_incidents`, else 422 `incident_owner_invalid`). 409 `incident_conflict` (stale revision), 409
+        `incident_resolved`. Audited `incident.details_updated` (changed field names). No timeline entry.'
+      security:
+      - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateIncidentInput'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Incident'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IncidentConflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /admin/incidents/{incident}/updates:
+    parameters:
+    - $ref: '#/components/parameters/IncidentPath'
+    post:
+      tags:
+      - admin-observability
+      summary: Post an incident update
+      operationId: postAdminIncidentUpdate
+      description: 'PHASE-9A §7.5 (Figma 2153:11336). `manage_incidents`. `status` = any open status (moving back is
+        allowed) → kind `status_change`; null or the current status → kind `update`. 409 `incident_conflict`, 409
+        `incident_resolved`. Audited `incident.update_posted`.'
+      security:
+      - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PostIncidentUpdateInput'
+      responses:
+        '200':
+          description: Posted
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Incident'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IncidentConflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/incidents/{incident}/notes:
+    parameters:
+    - $ref: '#/components/parameters/IncidentPath'
+    post:
+      tags:
+      - admin-observability
+      summary: Add an internal note
+      operationId: addAdminIncidentNote
+      description: 'PHASE-9A §7.6. `manage_incidents`. Append-only, no revision, allowed on resolved incidents; does not
+        change `revision`. Audited `incident.note_added`.'
+      security:
+      - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddIncidentNoteInput'
+      responses:
+        '200':
+          description: Added
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Incident'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/incidents/{incident}/resolve:
+    parameters:
+    - $ref: '#/components/parameters/IncidentPath'
+    post:
+      tags:
+      - admin-observability
+      summary: Resolve an incident
+      operationId: resolveAdminIncident
+      description: 'PHASE-9A §7.7 (Figma 2153:11477). `manage_incidents`. `impact_ended_at` ≥ `started_at` and ≤ now; cause;
+        summary (final timeline entry, kind `status_change` → resolved). Final: later updates and edits → 409
+        `incident_resolved` (notes still allowed). An alert still firing opens a new incident on its next evaluation.
+        Emails the on-call recipients. Audited `incident.resolved`.'
+      security:
+      - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveIncidentInput'
+      responses:
+        '200':
+          description: Resolved
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Incident'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IncidentConflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /admin/incidents/{incident}/metrics:
+    parameters:
+    - $ref: '#/components/parameters/IncidentPath'
+    get:
+      tags:
+      - admin-observability
+      summary: Incident metrics
+      operationId: getAdminIncidentMetrics
+      description: 'PHASE-9A §7.8 (Figma 2151:11660, 2151:11689). `view_system_health`. Error rate and p95 of the first
+        affected component that has them (API, providers), 5-minute points from `health_samples` over 6 h ending at
+        resolved_at + 30 min (or now); `component` null when no affected component has these series.'
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/IncidentMetrics'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 components:
   parameters:
+    IncidentPath:
+      in: path
+      name: incident
+      required: true
+      schema:
+        $ref: '#/components/schemas/Ulid'
     IntegrationProviderPath:
       in: path
       name: provider
@@ -28321,6 +28841,10 @@ components:
       schema:
         $ref: '#/components/schemas/Ulid'
   securitySchemes:
+    metricsToken:
+      type: http
+      scheme: bearer
+      description: 'Phase 9a: METRICS_TOKEN for GET /internal/metrics only (Prometheus scrape); never a user credential.'
     sessionCookie:
       type: apiKey
       in: cookie
@@ -28343,6 +28867,13 @@ components:
       description: 'Phase 8.4 developer API key (`Authorization: Bearer sp_live_…`), only for /external/*. 120 requests/min per
         key (limiter external-api). Merchant routes never accept it.'
   responses:
+    IncidentConflict:
+      description: 'Phase 9a: the incident changed since it was read (code `incident_conflict`; refetch and retry) or is
+        resolved (code `incident_resolved`).'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
     AdminForbidden:
       description: Not an admin session (`surface`), not active staff, IP not allowed, or the role lacks the platform permission
         (code `forbidden`)
@@ -44392,7 +44923,9 @@ components:
       - manage_settings
       - manage_help_content
       - manage_support
-      description: manage_help_content (1.26.0, PHASE-8-9C) = super_admin, support; manage_support (1.26.0) = super_admin, support, billing. manage_settings (1.20.0, amendment A1) = platform settings, super_admin only. manage_domains also covers the SMS sender-ID review queue (1.23.0, PHASE-8-9A P89A-14).
+      - view_system_health
+      - manage_incidents
+      description: view_system_health (1.28.0, PHASE-9A) = every role; manage_incidents (1.28.0) = super_admin, support. manage_help_content (1.26.0, PHASE-8-9C) = super_admin, support; manage_support (1.26.0) = super_admin, support, billing. manage_settings (1.20.0, amendment A1) = platform settings, super_admin only. manage_domains also covers the SMS sender-ID review queue (1.23.0, PHASE-8-9A P89A-14).
     AuditActorType:
       type: string
       description: 'automation (1.14.0) = a store automation; actor.id = automation id, actor.name = its name (P86-20)'
@@ -54748,3 +55281,677 @@ components:
           type: array
           items:
             type: string
+    ReadinessCheck:
+      type: object
+      required: [name, status, duration_ms]
+      properties:
+        name:
+          type: string
+          enum: [database, redis, queue, storage, gotenberg]
+        status:
+          type: string
+          enum: [ok, fail, skipped]
+        duration_ms:
+          type: integer
+    ReadinessStatus:
+      type: object
+      description: PHASE-9A §4.2. 503 answers use the error envelope (`not_ready`, `details.checks`).
+      required: [status, version, time, checks]
+      properties:
+        status:
+          type: string
+          enum: [ready]
+        version:
+          type: string
+        time:
+          type: string
+          format: date-time
+        checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReadinessCheck'
+    HealthComponentStatus:
+      type: string
+      enum: [operational, degraded, down, unknown]
+    HealthComponentGroup:
+      type: string
+      enum: [platform, couriers, payments, messaging]
+    HealthComponentKind:
+      type: string
+      description: internal = actively checked by `health:check` every minute; provider = passive, from the platform's own calls.
+      enum: [internal, provider]
+    HealthRange:
+      type: string
+      enum: [24h, 7d, 30d]
+      default: 24h
+    HealthComponentKey:
+      type: string
+      enum: [api, storefront, merchant_dashboard, scheduler, postgres, redis, gotenberg, object_storage, steadfast, pathao,
+        redx, bkash, sslcommerz, nagad, sms, email, meta, google_merchant, cloudflare, anthropic]
+    QueueName:
+      type: string
+      enum: [default, media, notifications, sms, webhooks, webhooks-out, tracking, documents, bulk, campaigns, automations,
+        domains, billing, feeds, ai]
+    MonitoredComponentKey:
+      type: string
+      description: A HealthComponentKey or `queue:{QueueName}` (e.g. `queue:sms`).
+      pattern: ^(api|storefront|merchant_dashboard|scheduler|postgres|redis|gotenberg|object_storage|steadfast|pathao|redx|bkash|sslcommerz|nagad|sms|email|meta|google_merchant|cloudflare|anthropic|queue:(default|media|notifications|sms|webhooks|webhooks-out|tracking|documents|bulk|campaigns|automations|domains|billing|feeds|ai))$
+    HealthMetric:
+      type: object
+      required: [key, label, value, unit, tone]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        value:
+          type: [number, 'null']
+        unit:
+          type: string
+          enum: [ms, percent, per_min, count, seconds_ago]
+        tone:
+          type: string
+          enum: [default, warning, danger]
+    HealthSparkPoint:
+      type: object
+      required: [at, status, value]
+      properties:
+        at:
+          type: string
+          format: date-time
+        status:
+          $ref: '#/components/schemas/HealthComponentStatus'
+        value:
+          type: [number, 'null']
+    HealthComponent:
+      type: object
+      required: [key, name, group, kind, subtitle, status, status_reason, uptime_percent, sparkline, metrics, last_checked_at,
+        open_incident_id, merchants_connected]
+      properties:
+        key:
+          $ref: '#/components/schemas/HealthComponentKey'
+        name:
+          type: string
+        group:
+          $ref: '#/components/schemas/HealthComponentGroup'
+        kind:
+          $ref: '#/components/schemas/HealthComponentKind'
+        subtitle:
+          type: string
+        status:
+          $ref: '#/components/schemas/HealthComponentStatus'
+        status_reason:
+          type: [string, 'null']
+        uptime_percent:
+          type: [number, 'null']
+          description: Up (operational + degraded) share of known 5-minute samples in the range, one decimal; null = no data.
+        sparkline:
+          type: array
+          description: 24 points across the range.
+          items:
+            $ref: '#/components/schemas/HealthSparkPoint'
+        metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/HealthMetric'
+        last_checked_at:
+          type: [string, 'null']
+          format: date-time
+        open_incident_id:
+          type: [string, 'null']
+        merchants_connected:
+          type: [integer, 'null']
+          description: Providers only; platform-wide count of shops with the provider connected (cached 5 min).
+    HealthComponentGroupBlock:
+      type: object
+      required: [key, name, components]
+      properties:
+        key:
+          $ref: '#/components/schemas/HealthComponentGroup'
+        name:
+          type: string
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/HealthComponent'
+    HealthStatusCounts:
+      type: object
+      required: [operational, degraded, down, unknown]
+      properties:
+        operational:
+          type: integer
+        degraded:
+          type: integer
+        down:
+          type: integer
+        unknown:
+          type: integer
+    HealthWorstComponent:
+      type: object
+      required: [key, name, status, reason]
+      properties:
+        key:
+          $ref: '#/components/schemas/MonitoredComponentKey'
+        name:
+          type: string
+        status:
+          $ref: '#/components/schemas/HealthComponentStatus'
+        reason:
+          type: [string, 'null']
+    HealthSummaryRow:
+      type: object
+      required: [key, name, group, status, uptime_percent_24h, reason]
+      properties:
+        key:
+          $ref: '#/components/schemas/HealthComponentKey'
+        name:
+          type: string
+        group:
+          $ref: '#/components/schemas/HealthComponentGroup'
+        status:
+          $ref: '#/components/schemas/HealthComponentStatus'
+        uptime_percent_24h:
+          type: [number, 'null']
+        reason:
+          type: [string, 'null']
+    HealthSummary:
+      type: object
+      required: [overall_status, counts, worst, open_incidents_count, linked_incident_id, checked_at, stale, highlights]
+      properties:
+        overall_status:
+          $ref: '#/components/schemas/HealthComponentStatus'
+        counts:
+          $ref: '#/components/schemas/HealthStatusCounts'
+        worst:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/HealthWorstComponent'
+        open_incidents_count:
+          type: integer
+        linked_incident_id:
+          type: [string, 'null']
+        checked_at:
+          type: [string, 'null']
+          format: date-time
+        stale:
+          type: boolean
+          description: The latest `health:check` run is older than 3 minutes (overall_status is then `unknown`).
+        highlights:
+          type: array
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/HealthSummaryRow'
+    QueueHealth:
+      type: object
+      required: [name, description, jobs, oldest_job_age_seconds, state, failed_jobs_24h]
+      properties:
+        name:
+          $ref: '#/components/schemas/QueueName'
+        description:
+          type: string
+        jobs:
+          type: integer
+        oldest_job_age_seconds:
+          type: [integer, 'null']
+        state:
+          type: string
+          enum: [ok, warn, over_threshold]
+        failed_jobs_24h:
+          type: integer
+    QueueHealthBlock:
+      type: object
+      required: [threshold_seconds, warn_seconds, over_threshold_count, failed_jobs_24h, checked_at, queues]
+      properties:
+        threshold_seconds:
+          type: integer
+        warn_seconds:
+          type: integer
+        over_threshold_count:
+          type: integer
+        failed_jobs_24h:
+          type: integer
+        checked_at:
+          type: [string, 'null']
+          format: date-time
+        queues:
+          type: array
+          items:
+            $ref: '#/components/schemas/QueueHealth'
+    AlertRuleKey:
+      type: string
+      enum: [api_5xx_rate, api_p95_latency, queue_wait, db_cpu, redis_memory, scheduler_heartbeat, provider_down]
+    AlertRule:
+      type: object
+      required: [key, name, condition, state, firing_components, since]
+      properties:
+        key:
+          $ref: '#/components/schemas/AlertRuleKey'
+        name:
+          type: string
+        condition:
+          type: string
+        state:
+          type: string
+          enum: [ok, firing, no_data]
+        firing_components:
+          type: array
+          items:
+            type: object
+            required: [key, name]
+            properties:
+              key:
+                $ref: '#/components/schemas/MonitoredComponentKey'
+              name:
+                type: string
+        since:
+          type: [string, 'null']
+          format: date-time
+    HealthIncidentStats:
+      type: object
+      required: [incidents_7d, mean_time_to_resolve_seconds_7d, platform_uptime_percent_30d]
+      properties:
+        incidents_7d:
+          type: integer
+        mean_time_to_resolve_seconds_7d:
+          type: [integer, 'null']
+        platform_uptime_percent_30d:
+          type: [number, 'null']
+    HealthLinks:
+      type: object
+      required: [sentry_url, grafana_url]
+      properties:
+        sentry_url:
+          type: [string, 'null']
+          description: OBSERVABILITY_SENTRY_URL; null hides "Open Sentry".
+        grafana_url:
+          type: [string, 'null']
+    HealthOverview:
+      type: object
+      required: [range, summary, groups, queues, alert_rules, recent_incidents, incident_stats, links]
+      properties:
+        range:
+          $ref: '#/components/schemas/HealthRange'
+        summary:
+          $ref: '#/components/schemas/HealthSummary'
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/HealthComponentGroupBlock'
+        queues:
+          $ref: '#/components/schemas/QueueHealthBlock'
+        alert_rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlertRule'
+        recent_incidents:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/IncidentSummary'
+        incident_stats:
+          $ref: '#/components/schemas/HealthIncidentStats'
+        links:
+          $ref: '#/components/schemas/HealthLinks'
+    IncidentSeverity:
+      type: string
+      enum: [sev1, sev2, sev3]
+    IncidentStatus:
+      type: string
+      enum: [investigating, identified, monitoring, resolved]
+    IncidentOpenStatus:
+      type: string
+      enum: [investigating, identified, monitoring]
+    IncidentCause:
+      type: string
+      enum: [provider, code_or_deploy, infrastructure, unknown]
+    IncidentComponentRef:
+      type: object
+      required: [key, name, status]
+      properties:
+        key:
+          $ref: '#/components/schemas/MonitoredComponentKey'
+        name:
+          type: string
+        status:
+          $ref: '#/components/schemas/HealthComponentStatus'
+    IncidentSummary:
+      type: object
+      required: [id, number, reference, title, severity, status, source, alert_rule, components, owner, started_at,
+        resolved_at, duration_seconds, last_update, last_update_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        number:
+          type: integer
+        reference:
+          type: string
+          example: INC-0042
+        title:
+          type: string
+        severity:
+          $ref: '#/components/schemas/IncidentSeverity'
+        status:
+          $ref: '#/components/schemas/IncidentStatus'
+        source:
+          type: string
+          enum: [manual, alert]
+        alert_rule:
+          oneOf:
+          - type: 'null'
+          - type: object
+            required: [key, name, component]
+            properties:
+              key:
+                $ref: '#/components/schemas/AlertRuleKey'
+              name:
+                type: string
+              component:
+                $ref: '#/components/schemas/MonitoredComponentKey'
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/IncidentComponentRef'
+        owner:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/UserRef'
+        started_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: [string, 'null']
+          format: date-time
+        duration_seconds:
+          type: integer
+          description: (impact_ended_at ?? resolved_at ?? now) − started_at.
+        last_update:
+          type: [string, 'null']
+          description: Newest update or status change body (not notes), ≤ 160 chars.
+        last_update_at:
+          type: [string, 'null']
+          format: date-time
+    IncidentStep:
+      type: object
+      required: [status, reached_at, by]
+      properties:
+        status:
+          $ref: '#/components/schemas/IncidentStatus'
+        reached_at:
+          type: [string, 'null']
+          format: date-time
+        by:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/UserRef'
+    IncidentUpdate:
+      type: object
+      required: [id, kind, status, body, author, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        kind:
+          type: string
+          enum: [status_change, update, note]
+        status:
+          $ref: '#/components/schemas/IncidentStatus'
+        body:
+          type: string
+        author:
+          description: null = System (alert evaluator).
+          oneOf:
+          - type: 'null'
+          - type: object
+            required: [id, name, platform_role]
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              name:
+                type: string
+              platform_role:
+                $ref: '#/components/schemas/PlatformRole'
+        created_at:
+          type: string
+          format: date-time
+    Incident:
+      allOf:
+      - $ref: '#/components/schemas/IncidentSummary'
+      - type: object
+        required: [opened_by, identified_at, monitoring_at, impact_ended_at, cause, resolution_summary, alert_cleared_at,
+          time_to_identify_seconds, steps, updates, revision, can]
+        properties:
+          opened_by:
+            oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/UserRef'
+          identified_at:
+            type: [string, 'null']
+            format: date-time
+          monitoring_at:
+            type: [string, 'null']
+            format: date-time
+          impact_ended_at:
+            type: [string, 'null']
+            format: date-time
+          cause:
+            oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/IncidentCause'
+          resolution_summary:
+            type: [string, 'null']
+          alert_cleared_at:
+            type: [string, 'null']
+            format: date-time
+          time_to_identify_seconds:
+            type: [integer, 'null']
+          steps:
+            type: array
+            items:
+              $ref: '#/components/schemas/IncidentStep'
+          updates:
+            type: array
+            description: Oldest first, notes included.
+            items:
+              $ref: '#/components/schemas/IncidentUpdate'
+          revision:
+            type: integer
+          can:
+            type: object
+            required: [update, resolve, note, edit]
+            properties:
+              update:
+                type: boolean
+              resolve:
+                type: boolean
+              note:
+                type: boolean
+              edit:
+                type: boolean
+    IncidentListStats:
+      type: object
+      required: [ongoing, incidents_30d, incidents_30d_by_severity, mean_time_to_resolve_seconds_30d, uptime_percent_30d]
+      properties:
+        ongoing:
+          type: integer
+        incidents_30d:
+          type: integer
+        incidents_30d_by_severity:
+          $ref: '#/components/schemas/IncidentSeverityCounts'
+        mean_time_to_resolve_seconds_30d:
+          type: [integer, 'null']
+        uptime_percent_30d:
+          type: [number, 'null']
+    IncidentSeverityCounts:
+      type: object
+      required: [sev1, sev2, sev3]
+      properties:
+        sev1:
+          type: integer
+        sev2:
+          type: integer
+        sev3:
+          type: integer
+    IncidentListMeta:
+      allOf:
+      - $ref: '#/components/schemas/CursorMeta'
+      - type: object
+        required: [counts, severity_counts, stats]
+        properties:
+          counts:
+            type: object
+            required: [all, ongoing, resolved]
+            properties:
+              all:
+                type: integer
+              ongoing:
+                type: integer
+              resolved:
+                type: integer
+          severity_counts:
+            $ref: '#/components/schemas/IncidentSeverityCounts'
+          stats:
+            $ref: '#/components/schemas/IncidentListStats'
+    IncidentMetricPoint:
+      type: object
+      required: [at, error_rate_percent, p95_ms]
+      properties:
+        at:
+          type: string
+          format: date-time
+        error_rate_percent:
+          type: [number, 'null']
+        p95_ms:
+          type: [integer, 'null']
+    IncidentMetrics:
+      type: object
+      required: [component, from, to, started_at, points, current_p95_ms, normal_p95_ms, current_error_rate_percent,
+        p95_threshold_ms, error_rate_threshold_percent]
+      properties:
+        component:
+          oneOf:
+          - type: 'null'
+          - type: object
+            required: [key, name]
+            properties:
+              key:
+                $ref: '#/components/schemas/MonitoredComponentKey'
+              name:
+                type: string
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        points:
+          type: array
+          items:
+            $ref: '#/components/schemas/IncidentMetricPoint'
+        current_p95_ms:
+          type: [integer, 'null']
+        normal_p95_ms:
+          type: [integer, 'null']
+          description: Median p95 of the 7 days before the incident.
+        current_error_rate_percent:
+          type: [number, 'null']
+        p95_threshold_ms:
+          type: [integer, 'null']
+        error_rate_threshold_percent:
+          type: [number, 'null']
+    OpenIncidentInput:
+      type: object
+      required: [title, severity, components, status, body]
+      properties:
+        title:
+          type: string
+          minLength: 5
+          maxLength: 120
+        severity:
+          $ref: '#/components/schemas/IncidentSeverity'
+        components:
+          type: array
+          minItems: 1
+          maxItems: 20
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/MonitoredComponentKey'
+        status:
+          type: string
+          enum: [investigating, identified]
+        body:
+          type: string
+          minLength: 10
+          maxLength: 5000
+    UpdateIncidentInput:
+      type: object
+      required: [revision]
+      properties:
+        revision:
+          type: integer
+        title:
+          type: string
+          minLength: 5
+          maxLength: 120
+        severity:
+          $ref: '#/components/schemas/IncidentSeverity'
+        components:
+          type: array
+          minItems: 1
+          maxItems: 20
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/MonitoredComponentKey'
+        owner_id:
+          type: [string, 'null']
+    PostIncidentUpdateInput:
+      type: object
+      required: [revision, status, body]
+      properties:
+        revision:
+          type: integer
+        status:
+          description: null = keep the current status.
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/IncidentOpenStatus'
+        body:
+          type: string
+          minLength: 10
+          maxLength: 5000
+    AddIncidentNoteInput:
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 5000
+    ResolveIncidentInput:
+      type: object
+      required: [revision, impact_ended_at, cause, summary]
+      properties:
+        revision:
+          type: integer
+        impact_ended_at:
+          type: string
+          format: date-time
+          description: ≥ started_at and ≤ now.
+        cause:
+          $ref: '#/components/schemas/IncidentCause'
+        summary:
+          type: string
+          minLength: 10
+          maxLength: 5000
+    IncidentOwnerOption:
+      type: object
+      required: [user, platform_role, is_you]
+      properties:
+        user:
+          $ref: '#/components/schemas/UserRef'
+        platform_role:
+          $ref: '#/components/schemas/PlatformRole'
+        is_you:
+          type: boolean

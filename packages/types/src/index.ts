@@ -15,6 +15,11 @@ export interface ApiError { error: { code: string; message: string; details?: Ap
 export interface PaginationMeta { current_page: number; per_page: number; total: number; last_page: number }
 
 export interface HealthStatus { status: 'ok'; version: string; time: string }
+/** Phase 9a (PHASE-9A §4.2): `GET /health/ready` dependency checks — names and outcomes only, never hosts or messages. */
+export type ReadinessCheckName = 'database' | 'redis' | 'queue' | 'storage' | 'gotenberg';
+export interface ReadinessCheck { name: ReadinessCheckName; status: 'ok' | 'fail' | 'skipped'; duration_ms: number }
+/** 200 `{data: ReadinessStatus}` when every check is ok/skipped; 503 `not_ready` with `details.checks` otherwise. */
+export interface ReadinessStatus { status: 'ready'; version: string; time: string; checks: ReadinessCheck[] }
 
 /** Phase 8.3: 'custom' = a tenant-defined role (PHASE-8-3 §8). */
 export type TenantRole = 'owner' | 'admin' | 'staff' | 'custom';
@@ -1646,7 +1651,11 @@ export type PlatformPermission =
   /** Phase 8.9c (PHASE-8-9C §2.2, P89C-12): super_admin, support — `/admin/help-*` */
   | 'manage_help_content'
   /** Phase 8.9c (PHASE-8-9C §2.2, P89C-12): super_admin, support, billing — `/admin/support/*` */
-  | 'manage_support';
+  | 'manage_support'
+  /** Phase 9a (PHASE-9A §2, P9A-30): every platform role — `/admin/health*`, incident reads */
+  | 'view_system_health'
+  /** Phase 9a (PHASE-9A §2, P9A-30): super_admin, support — open / edit / update / note / resolve incidents */
+  | 'manage_incidents';
 export type SuspensionReasonCode = 'unpaid' | 'fraud' | 'terms_violation' | 'merchant_request' | 'other';
 export type AdminPlanChangeEffective = 'now' | 'next_renewal';
 export type ImpersonationStatus = 'pending' | 'active' | 'ended' | 'expired';
@@ -5702,3 +5711,407 @@ export const INTEGRATION_AUDIT_ACTIONS: readonly IntegrationAuditAction[] = [
   'integration.website_claimed', 'integration.sync_requested', 'integration.turned_on', 'integration.turned_off',
   'ai.description_generated', 'ai.photo_applied', 'ai.photo_undone', 'ai_credits.adjusted',
 ];
+
+// =====================================================================================================================
+// Phase 9a observability: health, alert rules, incidents, telemetry redaction (PHASE-9A-CONTRACT §4–§11, openapi 1.28.0)
+// =====================================================================================================================
+
+// ----- Components (§5) -----
+export type HealthComponentStatus = 'operational' | 'degraded' | 'down' | 'unknown';
+/** Worst-first order used for sorting and "worst wins" (unknown never wins over a known state, P9A-21). */
+export const HEALTH_STATUS_ORDER: readonly HealthComponentStatus[] = ['down', 'degraded', 'operational', 'unknown'];
+export type HealthComponentGroup = 'platform' | 'couriers' | 'payments' | 'messaging';
+export const HEALTH_GROUP_LABELS: Record<HealthComponentGroup, string> = {
+  platform: 'Platform services',
+  couriers: 'Couriers',
+  payments: 'Payment gateways',
+  messaging: 'Messaging, feeds & services',
+};
+export type HealthRange = '24h' | '7d' | '30d';
+export const HEALTH_RANGES: readonly HealthRange[] = ['24h', '7d', '30d'];
+/** internal = actively checked every minute by `health:check`; provider = passive, from the platform's own calls (P9A-16). */
+export type HealthComponentKind = 'internal' | 'provider';
+export type InternalComponentKey =
+  | 'api' | 'storefront' | 'merchant_dashboard' | 'scheduler' | 'postgres' | 'redis' | 'gotenberg' | 'object_storage';
+export type ProviderComponentKey =
+  | 'steadfast' | 'pathao' | 'redx' | 'bkash' | 'sslcommerz' | 'nagad'
+  | 'sms' | 'email' | 'meta' | 'google_merchant' | 'cloudflare' | 'anthropic';
+export type HealthComponentKey = InternalComponentKey | ProviderComponentKey;
+export interface HealthComponentDefinition { key: HealthComponentKey; group: HealthComponentGroup; kind: HealthComponentKind; name: string }
+/** §5.1 catalogue in page order (Figma 2149:10653). `gotenberg` is omitted by the API when the PDF driver is not Gotenberg. */
+export const HEALTH_COMPONENTS: readonly HealthComponentDefinition[] = [
+  { key: 'api', group: 'platform', kind: 'internal', name: 'API' },
+  { key: 'storefront', group: 'platform', kind: 'internal', name: 'Storefront' },
+  { key: 'merchant_dashboard', group: 'platform', kind: 'internal', name: 'Merchant dashboard' },
+  { key: 'scheduler', group: 'platform', kind: 'internal', name: 'Scheduler' },
+  { key: 'postgres', group: 'platform', kind: 'internal', name: 'PostgreSQL' },
+  { key: 'redis', group: 'platform', kind: 'internal', name: 'Redis' },
+  { key: 'gotenberg', group: 'platform', kind: 'internal', name: 'Gotenberg' },
+  { key: 'object_storage', group: 'platform', kind: 'internal', name: 'Object storage' },
+  { key: 'steadfast', group: 'couriers', kind: 'provider', name: 'Steadfast' },
+  { key: 'pathao', group: 'couriers', kind: 'provider', name: 'Pathao' },
+  { key: 'redx', group: 'couriers', kind: 'provider', name: 'RedX' },
+  { key: 'bkash', group: 'payments', kind: 'provider', name: 'bKash' },
+  { key: 'sslcommerz', group: 'payments', kind: 'provider', name: 'SSLCommerz' },
+  { key: 'nagad', group: 'payments', kind: 'provider', name: 'Nagad' },
+  { key: 'sms', group: 'messaging', kind: 'provider', name: 'SMS gateway' },
+  { key: 'email', group: 'messaging', kind: 'provider', name: 'Email' },
+  { key: 'meta', group: 'messaging', kind: 'provider', name: 'Meta CAPI & catalog' },
+  { key: 'google_merchant', group: 'messaging', kind: 'provider', name: 'Google Merchant feed' },
+  { key: 'cloudflare', group: 'messaging', kind: 'provider', name: 'Cloudflare for SaaS' },
+  { key: 'anthropic', group: 'messaging', kind: 'provider', name: 'Anthropic AI' },
+];
+
+// ----- Queues (§5.4) -----
+export type QueueName =
+  | 'default' | 'media' | 'notifications' | 'sms' | 'webhooks' | 'webhooks-out' | 'tracking' | 'documents' | 'bulk'
+  | 'campaigns' | 'automations' | 'domains' | 'billing' | 'feeds' | 'ai';
+/** Figma 2149:11015 order. */
+export const QUEUE_NAMES: readonly QueueName[] = [
+  'default', 'media', 'notifications', 'sms', 'webhooks', 'webhooks-out', 'tracking', 'documents', 'bulk', 'campaigns',
+  'automations', 'domains', 'billing', 'feeds', 'ai',
+];
+/** A queue as an incident / alert component: `queue:sms`. */
+export type QueueComponentKey = `queue:${QueueName}`;
+/** Anything an incident can name as affected (Open incident multi-select). */
+export type MonitoredComponentKey = HealthComponentKey | QueueComponentKey;
+/** ok < warn_seconds ≤ warn < threshold_seconds ≤ over_threshold (oldest ready job age). */
+export type QueueState = 'ok' | 'warn' | 'over_threshold';
+export interface QueueHealth {
+  name: QueueName;
+  description: string;
+  /** Ready jobs (delayed jobs not counted). */
+  jobs: number;
+  /** null = empty queue. */
+  oldest_job_age_seconds: number | null;
+  state: QueueState;
+  failed_jobs_24h: number;
+}
+export interface QueueHealthBlock {
+  threshold_seconds: number;
+  warn_seconds: number;
+  over_threshold_count: number;
+  failed_jobs_24h: number;
+  checked_at: string | null;
+  queues: QueueHealth[];
+}
+
+// ----- Cards (§5.2) -----
+export type HealthMetricUnit = 'ms' | 'percent' | 'per_min' | 'count' | 'seconds_ago';
+export type HealthMetricTone = 'default' | 'warning' | 'danger';
+/** One label + value row of a card; the UI formats `value` by `unit` (null → "—"). */
+export interface HealthMetric { key: string; label: string; value: number | null; unit: HealthMetricUnit; tone: HealthMetricTone }
+/** One sparkline point: worst status and the primary metric (p95 ms; null = no data) of its slice of the range. */
+export interface HealthSparkPoint { at: string; status: HealthComponentStatus; value: number | null }
+export interface HealthComponent {
+  key: HealthComponentKey;
+  name: string;
+  group: HealthComponentGroup;
+  kind: HealthComponentKind;
+  subtitle: string;
+  status: HealthComponentStatus;
+  /** Short cause when not operational ("p95 2.4 s", "No calls in 30 min"); null when operational. */
+  status_reason: string | null;
+  /** Up (operational + degraded) share of known 5-minute samples in the range; null = no data. One decimal. */
+  uptime_percent: number | null;
+  /** 24 points across the selected range. */
+  sparkline: HealthSparkPoint[];
+  /** 2–3 rows chosen per component (§5.2). */
+  metrics: HealthMetric[];
+  last_checked_at: string | null;
+  open_incident_id: string | null;
+  /** Providers only: platform-wide count of shops with this provider connected (cached 5 min, P9A-29). */
+  merchants_connected: number | null;
+}
+export interface HealthComponentGroupBlock { key: HealthComponentGroup; name: string; components: HealthComponent[] }
+
+// ----- Summary (§5.3): sidebar status line, banner, dashboard card -----
+export interface HealthStatusCounts { operational: number; degraded: number; down: number; unknown: number }
+export interface HealthWorstComponent { key: MonitoredComponentKey; name: string; status: HealthComponentStatus; reason: string | null }
+/** Dashboard card row (Figma 2154:11511): non-operational first, then platform services, then providers; ≤ 6. */
+export interface HealthSummaryRow {
+  key: HealthComponentKey;
+  name: string;
+  group: HealthComponentGroup;
+  status: HealthComponentStatus;
+  uptime_percent_24h: number | null;
+  reason: string | null;
+}
+export interface HealthSummary {
+  /** Worst known component state; `unknown` when no check has run or the data is stale (P9A-21). */
+  overall_status: HealthComponentStatus;
+  counts: HealthStatusCounts;
+  /** Non-operational components, worst first (≤ 3). */
+  worst: HealthWorstComponent[];
+  open_incidents_count: number;
+  /** The newest open incident touching a worst component ("View incident"); null = none. */
+  linked_incident_id: string | null;
+  checked_at: string | null;
+  /** Latest `health:check` run older than 3 minutes. */
+  stale: boolean;
+  highlights: HealthSummaryRow[];
+}
+/** Sidebar status line text (Figma 2154:11498). */
+export function healthStatusLine(summary: Pick<HealthSummary, 'overall_status' | 'counts' | 'stale'> | null | undefined): string {
+  if (!summary || summary.stale || summary.overall_status === 'unknown') return 'Production · status unknown';
+  if (summary.counts.down > 0) return `Production · ${summary.counts.down} down`;
+  if (summary.counts.degraded > 0) return `Production · ${summary.counts.degraded} degraded`;
+  return 'Production · all systems normal';
+}
+
+// ----- Alert rules (§6, read-only) -----
+export type AlertRuleKey =
+  | 'api_5xx_rate' | 'api_p95_latency' | 'queue_wait' | 'db_cpu' | 'redis_memory' | 'scheduler_heartbeat' | 'provider_down';
+export const ALERT_RULE_KEYS: readonly AlertRuleKey[] = [
+  'api_5xx_rate', 'api_p95_latency', 'queue_wait', 'db_cpu', 'redis_memory', 'scheduler_heartbeat', 'provider_down',
+];
+/** no_data = the rule's input is not available (e.g. `db_cpu` without OBSERVABILITY_PROMETHEUS_URL). */
+export type AlertRuleState = 'ok' | 'firing' | 'no_data';
+export interface AlertRule {
+  key: AlertRuleKey;
+  name: string;
+  /** Human text from config, e.g. "5xx > 1 % of requests over 5 min". */
+  condition: string;
+  state: AlertRuleState;
+  firing_components: { key: MonitoredComponentKey; name: string }[];
+  /** When the current state began. */
+  since: string | null;
+}
+
+// ----- Incidents (§7) -----
+export type IncidentSeverity = 'sev1' | 'sev2' | 'sev3';
+export const INCIDENT_SEVERITIES: readonly IncidentSeverity[] = ['sev1', 'sev2', 'sev3'];
+export const INCIDENT_SEVERITY_LABELS: Record<IncidentSeverity, string> = {
+  sev1: 'SEV-1 Major',
+  sev2: 'SEV-2 Partial',
+  sev3: 'SEV-3 Minor',
+};
+export type IncidentStatus = 'investigating' | 'identified' | 'monitoring' | 'resolved';
+export const INCIDENT_STATUSES: readonly IncidentStatus[] = ['investigating', 'identified', 'monitoring', 'resolved'];
+export type IncidentOpenStatus = Exclude<IncidentStatus, 'resolved'>;
+export type IncidentCause = 'provider' | 'code_or_deploy' | 'infrastructure' | 'unknown';
+export const INCIDENT_CAUSE_LABELS: Record<IncidentCause, string> = {
+  provider: 'Provider issue',
+  code_or_deploy: 'Our code or deploy',
+  infrastructure: 'Infrastructure',
+  unknown: 'Unknown',
+};
+export type IncidentSource = 'manual' | 'alert';
+export type IncidentTab = 'all' | 'ongoing' | 'resolved';
+/** INC-0042 (4-digit zero pad; grows past 9999). */
+export function incidentReference(number: number): string {
+  return `INC-${String(number).padStart(4, '0')}`;
+}
+export const INCIDENT_LIMITS = { titleMin: 5, titleMax: 120, bodyMin: 10, bodyMax: 5000, noteMin: 1, componentsMax: 20 } as const;
+export interface IncidentComponentRef { key: MonitoredComponentKey; name: string; status: HealthComponentStatus }
+export interface IncidentSummary {
+  id: string;
+  number: number;
+  reference: string;
+  title: string;
+  severity: IncidentSeverity;
+  status: IncidentStatus;
+  source: IncidentSource;
+  /** Set when source = alert. */
+  alert_rule: { key: AlertRuleKey; name: string; component: MonitoredComponentKey } | null;
+  components: IncidentComponentRef[];
+  owner: UserRef | null;
+  started_at: string;
+  resolved_at: string | null;
+  /** (impact_ended_at ?? resolved_at ?? now) − started_at. */
+  duration_seconds: number;
+  /** Body of the newest update or status change (not notes), ≤ 160 chars. */
+  last_update: string | null;
+  last_update_at: string | null;
+}
+export interface IncidentStep {
+  status: IncidentStatus;
+  /** null = not reached (or skipped). */
+  reached_at: string | null;
+  /** null with reached_at = System. */
+  by: UserRef | null;
+}
+export type IncidentUpdateKind = 'status_change' | 'update' | 'note';
+export interface IncidentUpdate {
+  id: string;
+  kind: IncidentUpdateKind;
+  /** The status this entry set (status_change) or the status at the time (update, note). */
+  status: IncidentStatus;
+  body: string;
+  /** null = System (alert evaluator). */
+  author: (UserRef & { platform_role: PlatformRole }) | null;
+  created_at: string;
+}
+export interface Incident extends IncidentSummary {
+  opened_by: UserRef | null;
+  identified_at: string | null;
+  monitoring_at: string | null;
+  impact_ended_at: string | null;
+  cause: IncidentCause | null;
+  resolution_summary: string | null;
+  /** Alert-sourced only: when the rule last cleared (null while firing). */
+  alert_cleared_at: string | null;
+  time_to_identify_seconds: number | null;
+  steps: IncidentStep[];
+  /** Oldest first. */
+  updates: IncidentUpdate[];
+  revision: number;
+  can: { update: boolean; resolve: boolean; note: boolean; edit: boolean };
+}
+export interface IncidentFilters { tab?: IncidentTab; severity?: IncidentSeverity; cursor?: string; per_page?: number }
+export interface IncidentListStats {
+  ongoing: number;
+  incidents_30d: number;
+  incidents_30d_by_severity: Record<IncidentSeverity, number>;
+  mean_time_to_resolve_seconds_30d: number | null;
+  uptime_percent_30d: number | null;
+}
+export interface IncidentListMeta extends CursorMeta {
+  counts: Record<IncidentTab, number>;
+  severity_counts: Record<IncidentSeverity, number>;
+  stats: IncidentListStats;
+}
+export interface IncidentMetricPoint { at: string; error_rate_percent: number | null; p95_ms: number | null }
+/** Detail tiles + charts (Figma 2151:11660, 2151:11689): 5-minute points, 6 h ending at resolve + 30 min or now. */
+export interface IncidentMetrics {
+  component: { key: MonitoredComponentKey; name: string } | null;
+  from: string;
+  to: string;
+  started_at: string;
+  points: IncidentMetricPoint[];
+  current_p95_ms: number | null;
+  /** Median p95 of the 7 days before the incident. */
+  normal_p95_ms: number | null;
+  current_error_rate_percent: number | null;
+  p95_threshold_ms: number | null;
+  error_rate_threshold_percent: number | null;
+}
+export interface OpenIncidentInput {
+  title: string;
+  severity: IncidentSeverity;
+  components: MonitoredComponentKey[];
+  status: 'investigating' | 'identified';
+  body: string;
+}
+/** Edit details (same dialog without status and first update). Omitted fields stay. */
+export interface UpdateIncidentInput {
+  revision: number;
+  title?: string;
+  severity?: IncidentSeverity;
+  components?: MonitoredComponentKey[];
+  /** Active staff holding `manage_incidents`; null = no owner. */
+  owner_id?: string | null;
+}
+/** `status: null` = "Keep as {current}". */
+export interface PostIncidentUpdateInput { revision: number; status: IncidentOpenStatus | null; body: string }
+export interface AddIncidentNoteInput { body: string }
+export interface ResolveIncidentInput { revision: number; impact_ended_at: string; cause: IncidentCause; summary: string }
+export interface IncidentOwnerOption { user: UserRef; platform_role: PlatformRole; is_you: boolean }
+
+// ----- Overview (§5.5) -----
+export interface HealthIncidentStats {
+  incidents_7d: number;
+  mean_time_to_resolve_seconds_7d: number | null;
+  platform_uptime_percent_30d: number | null;
+}
+export interface HealthLinks { sentry_url: string | null; grafana_url: string | null }
+export interface HealthOverview {
+  range: HealthRange;
+  summary: HealthSummary;
+  groups: HealthComponentGroupBlock[];
+  queues: QueueHealthBlock;
+  alert_rules: AlertRule[];
+  /** Last 7 days, newest first (≤ 10). */
+  recent_incidents: IncidentSummary[];
+  incident_stats: HealthIncidentStats;
+  links: HealthLinks;
+}
+
+// ----- Errors and audit (§10) -----
+export type ObservabilityErrorCode = 'incident_conflict' | 'incident_resolved' | 'incident_owner_invalid' | 'not_ready';
+export type IncidentAuditAction =
+  | 'incident.opened' | 'incident.details_updated' | 'incident.update_posted' | 'incident.note_added' | 'incident.resolved';
+export const INCIDENT_AUDIT_ACTIONS: readonly IncidentAuditAction[] = [
+  'incident.opened', 'incident.details_updated', 'incident.update_posted', 'incident.note_added', 'incident.resolved',
+];
+
+// ----- Request ids and telemetry redaction (§3, P9A-4–P9A-9) -----
+export const REQUEST_ID_HEADER = 'X-Request-Id';
+/** Accepted inbound request ids; anything else is replaced by a fresh ULID. */
+export const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{8,64}$/;
+/** Keys (lower-cased, `-` → `_`) whose values never reach a log line, Sentry event or trace (P9A-8). */
+export const OBSERVABILITY_REDACT_KEYS: readonly string[] = [
+  'password', 'password_confirmation', 'current_password', 'new_password', 'token', 'access_token', 'refresh_token',
+  'id_token', 'api_key', 'api_secret', 'secret', 'client_secret', 'app_key', 'app_secret', 'authorization', 'cookie',
+  'set_cookie', 'x_storefront_key', 'x_xsrf_token', 'x_csrf_token', 'credentials', 'private_key',
+  'merchant_private_key', 'store_password', 'signature', 'otp', 'otp_code', 'verification_code', 'totp', 'totp_code',
+  'recovery_code', 'code_verifier', 'pin', 'wallet_pin', 'card_number', 'pan', 'cvv', 'cvc', 'dsn', 'metrics_token',
+];
+/** Key suffixes that are also redacted (`webhook_secret`, `smtp_password`, `sp_session_token` …). */
+export const OBSERVABILITY_REDACT_SUFFIXES: readonly string[] = ['_token', '_secret', '_password', '_private_key', '_api_key'];
+/** Keys whose values are phone numbers: every run of ≥ 7 digits keeps only its first 3 and last 2 digits. */
+export const OBSERVABILITY_PHONE_KEYS: readonly string[] = ['phone', 'mobile', 'msisdn', 'phone_number', 'customer_phone', 'recipient_phone'];
+export const REDACTED = '[redacted]';
+
+function normalizeKey(key: string): string {
+  return key.toLowerCase().replace(/-/g, '_');
+}
+export function isRedactedKey(key: string): boolean {
+  const k = normalizeKey(key);
+  return OBSERVABILITY_REDACT_KEYS.includes(k) || OBSERVABILITY_REDACT_SUFFIXES.some((s) => k.endsWith(s));
+}
+function maskDigits(run: string): string {
+  return run.length < 7 ? run : `${run.slice(0, 3)}${'*'.repeat(run.length - 5)}${run.slice(-2)}`;
+}
+/** Bangladeshi mobiles anywhere in a string: `01712345678` → `017******78`, `+8801712345678` → `+88017******78`. */
+export function maskPhones(text: string): string {
+  return text.replace(/(?<!\d)(\+?88)?(01[3-9]\d{8})(?!\d)/g, (_m, cc: string | undefined, num: string) => `${cc ?? ''}${maskDigits(num)}`);
+}
+function luhn(digits: string): boolean {
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) {
+    let d = Number(digits[digits.length - 1 - i]);
+    if (i % 2 === 1) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+/**
+ * Value patterns redacted inside any string: bearer tokens, Sanctum tokens, sp_live_ keys, JWTs, secret URL params, card
+ * numbers (13–19 digits starting 2–6 that pass Luhn, so epoch-millisecond timestamps survive) and BD mobiles (masked).
+ */
+export function redactText(text: string): string {
+  return maskPhones(
+    text
+      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${REDACTED}`)
+      .replace(/\b\d+\|[A-Za-z0-9]{40,}\b/g, REDACTED)
+      .replace(/\bsp_(live|test)_[A-Za-z0-9]{16,}\b/g, REDACTED)
+      .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, REDACTED)
+      .replace(/([?&](?:token|access_token|key|signature|code|otp|password|secret)=)[^&#\s"']+/gi, `$1${REDACTED}`)
+      .replace(/(?<!\d)[2-6](?:[ -]?\d){12,18}(?!\d)/g, (m) => (luhn(m.replace(/[ -]/g, '')) ? REDACTED : m)),
+  );
+}
+/**
+ * Deep copy with secrets removed (P9A-8): redacted keys → `[redacted]`, phone keys digit-masked, every string through
+ * `redactText`. Depth > 8 → `[truncated]`. Used by SPA/storefront Sentry `beforeSend` and the storefront logger; the API
+ * has the same rules in `App\Support\Observability\Redactor`.
+ */
+export function redactForTelemetry<T>(value: T, depth = 0): T {
+  if (depth > 8) return '[truncated]' as unknown as T;
+  if (typeof value === 'string') return redactText(value) as unknown as T;
+  if (Array.isArray(value)) return value.map((v) => redactForTelemetry(v, depth + 1)) as unknown as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (isRedactedKey(k)) out[k] = REDACTED;
+      else if (OBSERVABILITY_PHONE_KEYS.includes(normalizeKey(k)) && (typeof v === 'string' || typeof v === 'number')) {
+        out[k] = String(v).replace(/\d{7,}/g, maskDigits);
+      } else out[k] = redactForTelemetry(v, depth + 1);
+    }
+    return out as T;
+  }
+  return value;
+}

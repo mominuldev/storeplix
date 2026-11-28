@@ -305,6 +305,23 @@ center and other 8.9 integrations.
 | 8.9 | Remaining integrations (Mailchimp sync, OpenAI/Gemini, EPS/aamarPay/PayStation) | WEB/API | Later; Help center split out as 8.9c, tracking/feeds/Nagad/AI as 8.9d |
 
 ## Phase 9 — Production readiness
+Phase 9 ships in four parts, one contract and QA gate each (Q370): **9a** = 9.1 observability; **9b** = 9.2 backups /
+PITR + restore drill and 9.6 runbooks; **9c** = 9.3 load test and 9.5 read replica, audit-log partitioning and the Redis
+ISR cache handler; **9d** = 9.4 security hardening (pentest, dependency audit, CSP).
+**9a** contract: `docs/development/PHASE-9A-CONTRACT.md` (**contract accepted 2026-11-28**; branch
+`feat/phase-9a-observability`; openapi 1.28.0; ADR 0031; Q370–Q387 defaults accepted, Q388 on-call recipients, Q389
+Sentry hosting, Q390 monitoring host and Q391 DB CPU source open (defaults in effect), Q392 record only): JSON logs on
+every line with request id (`X-Request-Id` in and out) and tenant/store/user/job context, redaction of secrets and BD
+phones (one rule set in PHP and TS), Grafana Loki + Alloy; Sentry-compatible error tracking in all four apps (off
+without a DSN, no PII, no tracing); `GET /health/ready` and storefront `/api/health`; in-house Prometheus metrics at
+`/internal/metrics` (bearer token, internal listener, no tenant labels); Prometheus, exporters, Alertmanager (email +
+webhook) and Grafana in a compose `observability` profile; active checks of internal components every minute and passive
+provider health from the platform's own calls, 5-minute samples kept 30 days; seven alert rules in config mirrored in
+Prometheus, an in-app evaluator that opens one incident per firing rule + component; platform `incidents` +
+`incident_updates` (INC-n, sev1–3, four statuses, audited, `incident_conflict`); super-admin Integration health,
+Incidents list and detail, status line, nav badge, dashboard card (un-hides Q106); `view_system_health` (all staff),
+`manage_incidents` (super admin, support); SECURITY T48 (S350–S363). Out: status page, merchant notifications,
+per-merchant impact, retry actions, maintenance, PagerDuty/Slack, tracing (Q387, Q392).
 | # | Task | Owner | AC |
 |---|---|---|---|
 | 9.1 | Observability: centralized logs, Sentry, metrics dashboards, alerts | QA | Alert on 5xx rate, queue wait, DB CPU |

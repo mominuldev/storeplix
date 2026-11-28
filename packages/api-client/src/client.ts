@@ -182,6 +182,7 @@ import type {
   FeatureAccess,
   ForgotPasswordInput,
   HealthStatus,
+  ReadinessStatus,
   InvitationPreview,
   InviteStaffInput,
   LoginInput,
@@ -494,10 +495,15 @@ export interface UploadOptions {
 }
 
 const API_PREFIX = '/api/v1';
+
+/** PHASE-9A P9A-4: response request id (tolerates test doubles without headers). */
+function requestIdOf(response: Response): string | null {
+  return typeof response.headers?.get === 'function' ? response.headers.get('X-Request-Id') : null;
+}
 const enc = encodeURIComponent;
 
 /** Parses a raw response into the envelope or throws ApiError. Shared by fetch and XHR paths. */
-function parseResponse<T>(status: number, statusText: string, text: string): ApiSuccess<T> | undefined {
+function parseResponse<T>(status: number, statusText: string, text: string, requestId?: string | null): ApiSuccess<T> | undefined {
   let body: unknown = undefined;
   if (text) {
     try {
@@ -507,9 +513,10 @@ function parseResponse<T>(status: number, statusText: string, text: string): Api
     }
   }
   if (status < 200 || status >= 300) {
+    const rid = requestId || undefined;
     throw isErrorEnvelope(body)
-      ? new ApiError(status, body.error.code, body.error.message, body.error.details, retryAfterOf(body))
-      : new ApiError(status, status === 413 ? 'payload_too_large' : 'http_error', status === 413 ? 'This file is too large.' : statusText || `Request failed (${status})`);
+      ? new ApiError(status, body.error.code, body.error.message, body.error.details, retryAfterOf(body), rid)
+      : new ApiError(status, status === 413 ? 'payload_too_large' : 'http_error', status === 413 ? 'This file is too large.' : statusText || `Request failed (${status})`, undefined, undefined, rid);
   }
   if (status === 204 || !text) return undefined;
   if (typeof body !== 'object' || body === null || !('data' in body)) {
@@ -670,7 +677,7 @@ export function createApiClient(options: ApiClientOptions) {
     }
 
     try {
-      return parseResponse<T>(response.status, response.statusText, await response.text());
+      return parseResponse<T>(response.status, response.statusText, await response.text(), requestIdOf(response));
     } catch (error) {
       if (csrf && !retried && isCsrfMismatch(error)) {
         await ensureCsrf(true);
@@ -711,7 +718,7 @@ export function createApiClient(options: ApiClientOptions) {
         throw new ApiError(0, 'network_error', 'Unable to reach the server. Check your connection.');
       }
       try {
-        return parseResponse<T>(res.status, res.statusText, await res.text())!.data;
+        return parseResponse<T>(res.status, res.statusText, await res.text(), requestIdOf(res))!.data;
       } catch (error) {
         return retry(error);
       }
@@ -728,7 +735,7 @@ export function createApiClient(options: ApiClientOptions) {
       };
       xhr.onload = () => {
         try {
-          const envelope = parseResponse<T>(xhr.status, xhr.statusText, xhr.responseText);
+          const envelope = parseResponse<T>(xhr.status, xhr.statusText, xhr.responseText, typeof xhr.getResponseHeader === 'function' ? xhr.getResponseHeader('X-Request-Id') : null);
           opts.onProgress?.(1);
           resolve(envelope!.data);
         } catch (error) {
@@ -767,7 +774,7 @@ export function createApiClient(options: ApiClientOptions) {
     }
     if (!response.ok) {
       try {
-        parseResponse<never>(response.status, response.statusText, await response.text());
+        parseResponse<never>(response.status, response.statusText, await response.text(), requestIdOf(response));
       } catch (error) {
         return handleError(error);
       }
@@ -801,7 +808,7 @@ export function createApiClient(options: ApiClientOptions) {
     const etag = response.headers.get('ETag');
     if (response.status === 304) return { status: 'not_modified', etag: etag ?? opts.etag ?? '' };
     try {
-      const envelope = parseResponse<T>(response.status, response.statusText, await response.text());
+      const envelope = parseResponse<T>(response.status, response.statusText, await response.text(), requestIdOf(response));
       return { status: 'ok', data: envelope ?? { data: undefined as T }, etag };
     } catch (error) {
       return handleError(error);
@@ -823,7 +830,7 @@ export function createApiClient(options: ApiClientOptions) {
       throw new ApiError(0, 'network_error', 'Unable to reach the server. Check your connection.');
     }
     try {
-      return parseResponse<T>(response.status, response.statusText, await response.text())?.data as T;
+      return parseResponse<T>(response.status, response.statusText, await response.text(), requestIdOf(response))?.data as T;
     } catch (error) {
       return handleError(error);
     }
@@ -868,6 +875,8 @@ export function createApiClient(options: ApiClientOptions) {
     admin: createAdminApi({ request, requestEnvelope, requestBlob, uploadForm }),
 
     health: (opts?: RequestOptions) => request<HealthStatus>('/health', { anonymous: true, ...opts }),
+    /** PHASE-9A §4.2 readiness: 200 `ReadinessStatus`; 503 throws ApiError `not_ready` with `details.checks`. */
+    readiness: (opts?: RequestOptions) => request<ReadinessStatus>('/health/ready', { anonymous: true, ...opts }),
 
     auth: {
       /** Phase 8.1 impersonation: startImpersonation, endImpersonation, sessionInfo (see ./impersonation.ts). */

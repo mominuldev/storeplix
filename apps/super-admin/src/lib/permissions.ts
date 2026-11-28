@@ -56,4 +56,13 @@ export const permissionMeta: Record<PlatformPermission, { label: string; hint: s
     label: 'Support tickets',
     hint: 'Answer, assign and close merchant support tickets',
   },
+  // PHASE-9A §2 (P9A-30); labels only, added with the contract so the app keeps type-checking.
+  view_system_health: {
+    label: 'View system health',
+    hint: 'Integration health, queues, alert rules and incidents',
+  },
+  manage_incidents: {
+    label: 'Manage incidents',
+    hint: 'Open, update, annotate and resolve incidents',
+  },
 };

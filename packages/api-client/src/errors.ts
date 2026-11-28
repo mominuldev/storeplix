@@ -27,14 +27,17 @@ export class ApiError extends Error {
   readonly details?: ApiErrorDetails;
   /** Seconds until retry is allowed (429 `otp_rate_limited`, `rate_limited`). */
   readonly retryAfter?: number;
+  /** PHASE-9A P9A-4: the response's `X-Request-Id` (tag for Sentry, shown to support); absent on network errors. */
+  readonly requestId?: string;
 
-  constructor(status: number, code: string, message: string, details?: ApiErrorDetails, retryAfter?: number) {
+  constructor(status: number, code: string, message: string, details?: ApiErrorDetails, retryAfter?: number, requestId?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.details = details;
     this.retryAfter = retryAfter;
+    this.requestId = requestId;
   }
 
   get isUnauthorized(): boolean {

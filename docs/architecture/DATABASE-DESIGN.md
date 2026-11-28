@@ -1515,6 +1515,39 @@ idempotency_key)** · IX(tenant_id, store_id, kind, created_at DESC, id DESC).
 - `plans` data: features `product_feeds` (Starter, Growth), `server_side_tagging` (Growth); limit `ai_credits_per_month`
   Free 20, Starter 300, Growth 1,500.
 
+## 5.17 Phase 9a observability (PHASE-9A-CONTRACT §11, ADR 0031, migrations `2026_12_16_*`)
+Four **platform** tables (no `tenant_id`, no RLS; listed in `RlsTables::PLATFORM`, so the forced-RLS catalogue check needs
+no exemption). App-role grants: **SELECT, INSERT, UPDATE on `health_probes` only** (readiness on web); `incidents`,
+`incident_updates`, `health_samples` revoked from the app role — staff routes and the scheduler use `pgsql_admin`.
+Locking: incident row `FOR UPDATE` on every write; alert-opened incidents rely on the partial unique index; rollups
+upsert. Retention: `health_samples` 30 days (`health:prune`, daily); incidents and updates kept. Live state (current
+component status, 1-minute provider and HTTP windows, alert states, counters) lives in Redis DB `REDIS_OBSERVABILITY_DB`
+(platform keys via `ObservabilityKeys`, TTL 2 h except cumulative counters), not in Postgres.
+
+### incidents (`000100`, platform)
+id · number bigint **U** (sequence `incident_number_seq`, shown `INC-0042`) · title varchar(120) · severity CHECK `IN
+('sev1','sev2','sev3')` · status CHECK `IN ('investigating','identified','monitoring','resolved')` · source CHECK `IN
+('manual','alert')` · alert_rule varchar(32) null · alert_component varchar(40) null (CHECK `(source = 'alert') =
+(alert_rule IS NOT NULL)`) · components jsonb (1–20 `MonitoredComponentKey`) · owner_id / opened_by / resolved_by null
+FK users SET NULL · started_at · identified_at · monitoring_at · resolved_at (CHECK `(status = 'resolved') = (resolved_at
+IS NOT NULL)`) · impact_ended_at · cause null CHECK `IN ('provider','code_or_deploy','infrastructure','unknown')` ·
+resolution_summary text null · alert_cleared_at · last_update_at · revision int default 1 · timestamps.
+Partial **U(alert_rule, alert_component) WHERE status <> 'resolved' AND source = 'alert'**; IX(started_at DESC, id DESC);
+IX(status, started_at DESC); IX(severity, started_at DESC).
+
+### incident_updates (`000100`, platform, immutable)
+id · incident_id FK CASCADE · kind CHECK `IN ('status_change','update','note')` · status CHECK (4 values) · body text
+CHECK 1–5,000 chars · author_id null FK users SET NULL (null = System) · created_at. IX(incident_id, created_at, id).
+
+### health_samples (`000200`, platform)
+id · component varchar(40) (component key or `queue:{name}`) · bucket_start timestamptz (5-minute aligned) · status CHECK
+`IN ('operational','degraded','down','unknown')` · observations smallint · up_observations smallint · calls int null ·
+errors int null · p95_ms int null · metrics jsonb default `{}` · created_at. **U(component, bucket_start)**;
+IX(bucket_start). ~35 rows per 5 minutes (≈ 300k rows at 30 days).
+
+### health_probes (`000300`, platform)
+node varchar(64) PK · checked_at timestamptz. One row per API node, UPSERTed by `/health/ready`.
+
 ## 6. Later-phase tables (Figma-only modules) — brief
 All tenant-owned, same conventions. Designed now so core tables don't need breaking changes.
 

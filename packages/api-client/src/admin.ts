@@ -1,6 +1,20 @@
 // Phase 8.1 super admin (PHASE-8-1-CONTRACT §6; openapi 1.9.0 tag `admin`; amendment A1 adds `settings`). Every /admin/* call is account-level: no
 // X-Tenant-Id is ever sent (the admin API never reads it). Writes take a `reason` (5–500 chars, stored in the audit log).
 import type {
+  AddIncidentNoteInput,
+  HealthOverview,
+  HealthRange,
+  HealthSummary,
+  Incident,
+  IncidentFilters,
+  IncidentListMeta,
+  IncidentMetrics,
+  IncidentOwnerOption,
+  IncidentSummary,
+  OpenIncidentInput,
+  PostIncidentUpdateInput,
+  ResolveIncidentInput,
+  UpdateIncidentInput,
   AdminHelpArticle,
   AdminHelpArticleFilters,
   AdminHelpArticleListMeta,
@@ -308,6 +322,16 @@ export function adminSupportQuery(f: AdminSupportFilters = {}): Query {
   };
 }
 
+/** PHASE-9A §7.2 incidents list: tab `all` (default) and severity unset are not sent; cursor pagination. */
+export function adminIncidentQuery(f: IncidentFilters = {}): Query {
+  return {
+    'filter[status]': f.tab && f.tab !== 'all' ? f.tab : undefined,
+    'filter[severity]': f.severity,
+    cursor: blank(f.cursor),
+    per_page: f.per_page,
+  };
+}
+
 export function adminTeamQuery(f: AdminTeamFilters = {}): Query {
   return { 'filter[status]': f.status, 'filter[role]': f.role, 'filter[q]': blank(f.q?.trim()) };
 }
@@ -333,6 +357,7 @@ export function createAdminApi(t: AdminTransport) {
   const member = (id: string) => `/admin/team/members/${enc(id)}`;
   const helpArticle = (id: string) => `/admin/help-articles/${enc(id)}`;
   const supportTicket = (id: string) => `/admin/support/tickets/${enc(id)}`;
+  const incident = (id: string) => `/admin/incidents/${enc(id)}`;
 
   return {
     /** §3.1 sign-in. Pre-auth routes need CSRF but no session; wrong credentials → the same 422 on `email`. */
@@ -717,6 +742,64 @@ export function createAdminApi(t: AdminTransport) {
         t.requestBlob(`${supportTicket(id)}/attachments/${enc(attachmentId)}`, { fallbackName: 'attachment' }),
       /** Active staff with `manage_support`, you first. */
       assignees: () => get<AdminSupportAssignee[]>('/admin/support/assignees'),
+    },
+
+    /**
+     * PHASE-9A §5 Integration health. Platform permission `view_system_health` (every staff role). `summary` is the
+     * light poll (60 s) for the sidebar status line, nav badge and dashboard card; `overview` the full page per range.
+     */
+    health: {
+      overview: (range: HealthRange = '24h') => get<HealthOverview>('/admin/health', { range }),
+      summary: () => get<HealthSummary>('/admin/health/summary'),
+    },
+
+    /**
+     * PHASE-9A §7 incidents. Reads `view_system_health`; writes `manage_incidents` (super_admin, support). Writes carry
+     * `revision` → 409 `incident_conflict` when stale, 409 `incident_resolved` after resolve. Every write is audited.
+     */
+    incidents: {
+      list: (filters: IncidentFilters = {}) =>
+        list<IncidentSummary, IncidentListMeta>('/admin/incidents', adminIncidentQuery(filters), {
+          ...emptyCursor(),
+          per_page: 25,
+          counts: { all: 0, ongoing: 0, resolved: 0 },
+          severity_counts: { sev1: 0, sev2: 0, sev3: 0 },
+          stats: {
+            ongoing: 0,
+            incidents_30d: 0,
+            incidents_30d_by_severity: { sev1: 0, sev2: 0, sev3: 0 },
+            mean_time_to_resolve_seconds_30d: null,
+            uptime_percent_30d: null,
+          },
+        }),
+      get: (id: string) => get<Incident>(incident(id)),
+      /** 201. Owner = you; on-call emailed. */
+      open: (input: OpenIncidentInput) =>
+        post<Incident>('/admin/incidents', {
+          title: input.title,
+          severity: input.severity,
+          components: input.components,
+          status: input.status,
+          body: input.body,
+        }),
+      /** Edit details. 422 `incident_owner_invalid`. */
+      update: (id: string, input: UpdateIncidentInput) =>
+        t.request<Incident>(incident(id), { method: 'PATCH', body: input, noTenant: true }),
+      /** `status: null` keeps the current status (kind `update`), else kind `status_change`. */
+      postUpdate: (id: string, input: PostIncidentUpdateInput) =>
+        post<Incident>(`${incident(id)}/updates`, { revision: input.revision, status: input.status ?? null, body: input.body }),
+      /** Internal note; allowed on resolved incidents too; needs no revision. */
+      addNote: (id: string, input: AddIncidentNoteInput) => post<Incident>(`${incident(id)}/notes`, { body: input.body }),
+      resolve: (id: string, input: ResolveIncidentInput) =>
+        post<Incident>(`${incident(id)}/resolve`, {
+          revision: input.revision,
+          impact_ended_at: input.impact_ended_at,
+          cause: input.cause,
+          summary: input.summary,
+        }),
+      metrics: (id: string) => get<IncidentMetrics>(`${incident(id)}/metrics`),
+      /** Active staff with `manage_incidents`, you first. */
+      owners: () => get<IncidentOwnerOption[]>('/admin/incidents/owners'),
     },
 
     team: {

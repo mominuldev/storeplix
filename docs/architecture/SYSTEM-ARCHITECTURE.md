@@ -106,8 +106,24 @@ scaled per queue (`default`, `webhooks`, `notifications`, `domains`, `media`). P
 replica (Phase 9) with `read`/`write` connections. Redis single primary with persistence; separate
 logical DBs for cache vs queues. Storefront HTML cached at Cloudflare edge with short TTL + tag revalidation.
 
-## 8. Observability
-Structured JSON logs with `request_id`, `tenant_id`, `user_id` on every line (Laravel log context +
-Next.js logger), shipped to centralized logging (Phase 9: Grafana Loki or Better Stack). Sentry for
-API/SPAs/storefront errors. Health: `GET /api/v1/health` (liveness) and `/api/v1/health/ready`
-(DB + Redis checks, Phase 9).
+## 8. Observability (decided in Phase 9a: PHASE-9A-CONTRACT, ADR 0031)
+- **Logs:** every API, worker, scheduler and storefront line is one JSON object on stdout with `request_id`
+  (`X-Request-Id` accepted when well-formed, else a ULID, returned on every response and forwarded storefront → API),
+  `tenant_id`, `store_id`, `user_id` / `platform_user_id`, route, and job name/queue/attempt for queued work (Laravel
+  `Context`, which follows jobs). One shared redaction rule set (PHP `Redactor`, TS `redactForTelemetry`) removes secrets
+  and masks phone numbers. Grafana Alloy ships container logs to **Grafana Loki** (labels `service`, `level` only;
+  14-day retention). Better Stack is the managed alternative.
+- **Errors:** Sentry-compatible SDKs in the API, both SPAs and the storefront; off without a DSN; no default PII,
+  tenant/store/request tags, release = git SHA; no tracing yet (OpenTelemetry later).
+- **Metrics:** in-house Prometheus text at `/api/v1/internal/metrics` (bearer token, internal Nginx listener only),
+  counters shared through a dedicated Redis DB; labels from fixed sets (route name, status class, queue, provider,
+  component), never tenants. Prometheus (15 days), node/postgres/redis exporters, Alertmanager (email + webhook) and
+  Grafana dashboards run in the docker compose `observability` profile, ideally on their own VM.
+- **Health:** `GET /api/v1/health` (liveness), `GET /api/v1/health/ready` (DB write+read, Redis, queue, storage,
+  Gotenberg; 200/503, names and outcomes only), storefront `GET /api/health`. `health:check` actively checks internal
+  components and queues every minute; provider health is **passive**, from the platform's own outbound calls (host-mapped,
+  1-minute Redis windows). 5-minute `health_samples` (30 days) drive uptime and sparklines.
+- **Alerts and incidents:** seven rules (5xx rate, p95, queue wait, DB CPU, Redis memory, scheduler heartbeat, provider
+  down) in `config/observability.php`, mirrored in Prometheus rules (paging path) and evaluated in-app every minute,
+  which opens one platform incident per firing rule + component. Staff work incidents in the super admin
+  (`view_system_health`, `manage_incidents`).

@@ -535,3 +535,55 @@ paste field only), GTM `2133:54292`, Meta test events `2134:64916`, catalog `213
 Gaps / open: Meta Events tab empty state and loading come from `148:34032` (not drawn). No mobile frames for Meta Events or
 Settings (they stack below `lg`; event rows become cards like `2081:1561`). The Merchant Center variant of the issues
 drawer isn't drawn separately. `30:3011` (page 2:5) was widened to 6680 px for the two mobile frames.
+
+## Phase 9a — Observability (super admin) (page 5:189, section `2154:11570` "Platform · Observability (Phase 9a)")
+Roadmap 9.1; un-hides Q106. The originals stay in `49:7265` (Integration health `39:13048`, Incident `43:12377`) and are
+**not** edited: the 9a frames are copies cut down to what 9.1 can back with real data. The new section sits right of
+`49:7265` (x 4960, y 8874). Same shell, tokens, text styles and components as the originals (PlatformSidebar `15:2`,
+Button `3:19`, StatusPill `31:6633`, the dialog pattern from Adjust SMS credits `2095:8345`). **No mobile frames**: the
+super-admin app is desktop-only in Figma (as in Q125/Q137); below `lg` cards go 2-up then 1-up and tables scroll inside
+their card. States follow `148:34032`.
+
+| Screen / route | Node id | Build notes |
+|---|---|---|
+| Integration health `/integration-health` | `2149:10653` | Header `2149:10664`: range tabs **Last 24 h / 7 days / 30 days** (uptime + sparkline window), primary **Open incident**. Status banner `2149:10676` (shown only when a component isn't operational): worst state + one-line cause, counts pills operational / degraded / down, **View incident** (when one is linked). Groups, each a row of provider cards: **Platform services** `2149:11379` (rows `2149:11382`, `2149:11457`: API, Storefront, Merchant dashboard, Scheduler, PostgreSQL, Redis, Gotenberg, Object storage) · **Couriers** `2149:10688` (Steadfast, Pathao, RedX) · **Payment gateways** `2149:10814` (bKash, SSLCommerz, Nagad) · **Messaging, feeds & services** `2149:10915` (rows `2149:10918`, `2149:11804`: SMS gateway, Email, Meta CAPI & catalog, Google Merchant feed, Cloudflare for SaaS, Anthropic AI). **Queue workers** `2149:11015`: one row per queue (default, media, notifications, sms, webhooks, webhooks-out, tracking, documents, bulk, campaigns, automations, domains, billing, feeds, ai) with backlog bar, jobs, oldest-job age (amber near, red over 5 min), footer failed jobs 24 h; header pill "n over 5 min". **Alert rules** `2150:10861` (read-only; thresholds live in config): API 5xx rate, API p95 latency, Queue wait, Database CPU, Redis memory, Scheduler heartbeat, Provider health; each OK / Firing · {component}; **Open Sentry** (external link). **Incidents** `2149:11070`: last 7 days, newest first (title, status pill, start · duration, last update text), "Full history →" to the list, stats incidents · 7 days, mean time to resolve, platform uptime · 30 d. Sidebar `2149:10654` shows the status line in its degraded form |
+| Provider / service card | e.g. the API card in `2149:11382`; states `2154:11368` | Icon or logo tile, name, subtitle, uptime % for the range, status pill, 24 h sparkline, three metric rows (label + value, chosen per component: p95 latency, error / 5xx rate, plus one of requests/min, last check, last run, connections, memory, merchants connected …), optional note strip for non-operational states (`2154:11368`) |
+| Incident detail `/integration-health/incidents/:id` | `2151:11595` | Breadcrumb `2151:11606`. Header `2151:11613`: provider/component tile, title, status pill, severity pill, sub-line "INC-n · component · opened by alert “rule” / by {admin} · {when} · ongoing/duration · Owner"; **Resolve incident** (secondary) + **Post update** (primary); both hidden once resolved. Status stepper `2151:11624` Investigating → Identified → Monitoring → Resolved with who/when per reached step + time to identify. Stat tiles `2151:11660`: affected components (n + names), duration, p95 latency (vs normal), error rate (vs alert threshold). Charts `2151:11689`: error rate and p95 latency, last 6 h, with the incident-start marker and threshold line. Timeline `2151:11917`: entries (avatar/initials, author or "System", role · time, kind pill: status name / Update / Note, body), inline "Add an internal note" + **Post note**. Right column: **Details** `2151:12223` (severity, opened by, owner, started, last update, resolved) + **Edit details**; **Affected components** `2151:12267` (component + current state) |
+| Incidents list `/integration-health/incidents` | `2152:11027` | Header + **Open incident**; stat tiles `2152:11091` (ongoing, incidents · 30 days by severity, mean time to resolve, uptime · 30 days); filters `2152:11443` status tabs All / Ongoing / Resolved with counts + severity tabs All / SEV-1 / SEV-2 / SEV-3; table `2152:11460` INCIDENT (title + "INC-n · components") · SEVERITY · STARTED · DURATION · OWNER · STATUS; row opens detail; "Load more" (cursor) |
+| Dialog · Open incident | `2153:11184` | Title (required), Severity SEV-1 Major / SEV-2 Partial / SEV-3 Minor (required), Affected components (multi-select from the monitored list, ≥ 1), Starting status Investigating / Identified, First update (required, ≥ 10 chars); summary "When you open it" (next number, owner = you, on-call emailed); footer "Logged as {admin} · saved to the audit log", Cancel / **Open incident**. "Edit details" reuses this dialog without Starting status and First update |
+| Dialog · Post update | `2153:11336` | Status options Investigating / Identified / Monitoring / "Keep as {current}" (any open status can be chosen, including moving back to Investigating), Update text (required, ≥ 10 chars); summary (status change, new timeline entry); Cancel / **Post update** |
+| Dialog · Resolve incident | `2153:11477` | Impact ended at (datetime, ≥ start, ≤ now), Cause · required: Provider issue / Our code or deploy / Infrastructure / Unknown, Resolution summary (required, ≥ 10 chars; final timeline entry); summary (status → Resolved, duration, still-firing alerts open a new incident); Cancel / **Resolve incident** |
+| States board | `2154:11198` | Health loading `2154:11202` (skeleton), health error `2154:11234` ("Couldn’t load health data" + Try again / Open Sentry), no checks yet `2154:11243`, no incidents `2154:11322` (+ Open incident), incident filters no results `2154:11315` (Clear filters), incident action error `2154:11336` (409/stale: "Couldn’t post the update" + Reload); banners `2154:11250` stale data (warning) and success toast; **card states** `2154:11368` Operational / Degraded / Down / No data; **sidebar status line** `2154:11498` "Production · all systems normal" (success dot) / "· n degraded" (warning) / "· n down" (danger) / "· status unknown" (muted); **dashboard card** `2154:11511`: all-normal variant `2154:11512` and the existing degraded card (copy `2154:11541` of `15:490`) |
+| Dashboard card (existing) | `15:490` in `15:123` | Build as in `2154:11511`: six rows, non-operational components first (amber/red value + reason, e.g. "97.4% · slow"), then platform services and provider groups; "Last 24 h"; whole card links to `/integration-health` |
+| Sidebar status line (existing) | inside PlatformSidebar `15:2` (`I15:124;15:9`) | Live from the health summary: worst state wins; links to `/integration-health`. The Integration health nav badge = open incidents count |
+
+**Fields per screen (for the 9a contract).**
+- *Component* (one per monitored thing): `key`, `name`, `group` (platform | couriers | payments | messaging), `subtitle`,
+  `status` (operational | degraded | down | unknown), `uptime_percent` for the range, `sparkline` (24 points),
+  `metrics` (2–3 of `{label, value, unit, tone?}`), `status_reason` (short, when not operational), `last_checked_at`,
+  `open_incident_id?`, `merchants_connected?` (providers only, platform-wide count).
+- *Health summary* (sidebar, banner, dashboard card): `overall_status`, counts per status, `worst` component(s) with
+  reason, `open_incidents_count`, `checked_at`, `stale` flag when the latest checks are older than ~2 min.
+- *Queue*: `name`, `description`, `jobs`, `oldest_job_age_seconds`, `state` (ok | warn | over_threshold); plus
+  `failed_jobs_24h`, `threshold_seconds` (300).
+- *Alert rule* (read-only): `key`, `name`, `condition` (human text), `state` (ok | firing), `firing_components[]`.
+- *Incident*: `id`, `number` (INC-n), `title`, `severity` (sev1 | sev2 | sev3), `status` (investigating | identified |
+  monitoring | resolved), `source` (alert + rule key | manual), `components[]`, `owner`, `opened_by`, `started_at`,
+  `identified_at?`, `monitoring_at?`, `resolved_at?`, `impact_ended_at?`, `cause?` (provider | deploy | infrastructure |
+  unknown), `duration_seconds`, `last_update`, metrics snapshot for the tiles/charts (error rate and p95 series, normal
+  value, threshold).
+- *Incident update*: `id`, `kind` (status_change | update | note), `status?`, `body`, `author` (admin or System), `created_at`.
+- *Actions*: open incident, edit details (title, severity, components, owner), post update (status + text), add note,
+  resolve (impact ended at, cause, summary). Every action writes `audit_logs`. Lists: incidents filter by status and
+  severity, cursor pagination; health range 24h | 7d | 30d.
+
+**Hidden in 9a (present in `39:13048` / `43:12377`, not built):** Public status page button and any merchant-facing
+status (out of scope); **Notify affected merchants** card and button, and the incident **Merchant status message**
+composer with bn/en text, channels, SMS cost and "auto-post resolved message" (merchant communication, needs its own
+decision); **Affected merchants** table and "Merchants affected / Bookings delayed" tiles (no per-shop impact
+attribution; courier auto-fallback / rebook doesn't exist); **Retry queue** card actions Replay n bookings, Pause
+retries, Reroute to Steadfast, and **Replay DLQ** (operational actions on tenant jobs, not observability); **Escalate to
+Pathao** and "Pathao status page" (no provider escalation integration); Paperfly, CarryBee and aamarPay cards (not
+integrated); SMS **delivery rate by operator** and Meta **events · last 24 h** breakdowns (they live on the SMS log and
+Meta Events tabs, not health); the **Maintenance** incident type / scheduled maintenance (later); "tokenized auto-pay"
+in the payments subtitle.
