@@ -44,6 +44,10 @@ abstract class TestCase extends BaseTestCase
         parent::setUp();
         Http::preventStrayRequests(); // no real network calls from tests
         $this->isolateFakeDisks();
+        // A developer's `health:fake --hold` (storage/framework/observability-fake-hold) must not leak into tests:
+        // health:check would replay that scenario instead of probing (QA 9a). Tests get their own, absent, flag file.
+        config(['observability.fake_hold_path' => sys_get_temp_dir().'/storeplix-obs-hold-test-'.getmypid()]);
+        @unlink((string) config('observability.fake_hold_path'));
     }
 
     /**

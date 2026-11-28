@@ -7,6 +7,7 @@ namespace App\Domain\Observability\Console;
 use App\Domain\Identity\Models\User;
 use App\Domain\Observability\Alerts\AlertEvaluator;
 use App\Domain\Observability\Fake\FakeScenarios;
+use App\Domain\Observability\Health\ComponentCatalog;
 use App\Domain\Observability\Health\HealthChecker;
 use App\Domain\Observability\Health\HealthReporter;
 use App\Domain\Observability\Health\HealthState;
@@ -42,10 +43,10 @@ class HealthFakeCommand extends Command
         }
         if ($this->option('clear')) {
             $fake->release();
-            $store->forget(Keys::CURRENT, Keys::CHECKED_AT, Keys::QUEUES, Keys::ALERTS, Keys::PROBE_FAILURES);
+            $store->forget(Keys::CURRENT, Keys::CHECKED_AT, Keys::QUEUES, Keys::ALERTS, Keys::PROBE_FAILURES, ...$this->windowKeys(CarbonImmutable::now()));
             ObservabilityDb::connection()->table('health_samples')->delete();
             $this->forgetOverview();
-            $this->info('Hold released; samples and live health state removed (incidents kept).');
+            $this->info('Hold released; samples and live health state and provider windows removed (incidents kept).');
 
             return self::SUCCESS;
         }
@@ -59,6 +60,9 @@ class HealthFakeCommand extends Command
         $now = CarbonImmutable::now();
 
         $samples = $this->samples($fake, $scenario, $days, $now);
+        // 30 days of samples can take minutes on a slow machine: replay the live windows against the clock as it is now,
+        // or the newest windows lag behind and a provider reads "degraded" instead of "down".
+        $now = CarbonImmutable::now();
         for ($i = 59; $i >= 0; $i--) {
             $fake->replayMinute($scenario, $now->subMinutes($i));
         }
@@ -114,18 +118,30 @@ class HealthFakeCommand extends Command
                     'created_at' => $created,
                 ];
                 if (count($rows) >= 900) {
-                    ObservabilityDb::connection()->table('health_samples')->insert($rows);
+                    self::write($rows);
                     $count += count($rows);
                     $rows = [];
                 }
             }
         }
         if ($rows !== []) {
-            ObservabilityDb::connection()->table('health_samples')->insert($rows);
+            self::write($rows);
             $count += count($rows);
         }
 
         return $count;
+    }
+
+    /**
+     * Upsert, not insert: a scheduled `health:check` can roll up a bucket between the delete above and these writes
+     * (UNIQUE component + bucket_start); the fake wins (QA 9a).
+     *
+     * @param  list<array<string, mixed>>  $rows
+     */
+    private static function write(array $rows): void
+    {
+        ObservabilityDb::connection()->table('health_samples')->upsert($rows, ['component', 'bucket_start'],
+            ['status', 'observations', 'up_observations', 'calls', 'errors', 'p95_ms', 'metrics']);
     }
 
     /** A few blips in history (deterministic), plus the scenario's current trouble in the last 40 minutes. */
@@ -251,6 +267,26 @@ class HealthFakeCommand extends Command
                     'body' => $body, 'author_id' => $staff?->id, 'created_at' => $started->addMinutes($after)->addSeconds(count($updates))])->save();
             }
         });
+    }
+
+    /**
+     * Provider and HTTP minute windows of the last 130 minutes: the scenario writes 60 and status reads up to 2 h, so
+     * `--clear` must drop them or the previous scenario keeps deciding provider status (P9A-QA-1).
+     *
+     * @return list<string>
+     */
+    private function windowKeys(CarbonImmutable $now): array
+    {
+        $keys = [];
+        for ($m = 0; $m <= 130; $m++) {
+            $t = $now->subMinutes($m);
+            $keys[] = Keys::httpWindow($t);
+            foreach (ComponentCatalog::providers() as $provider) {
+                $keys[] = Keys::providerWindow($provider, $t);
+            }
+        }
+
+        return $keys;
     }
 
     private function forgetOverview(): void

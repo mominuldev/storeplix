@@ -319,7 +319,7 @@ entry; audit `incident.details_updated` with changed field names.
 ### 7.5 Post update `POST …/updates` — `status` null or current → kind `update`; another open status → kind
 `status_change`, sets that status's timestamp, clears later ones (P9A-26); `last_update_at`, `revision + 1`.
 ### 7.6 Note `POST …/notes` — body 1–5,000, kind `note`, status = current; no revision; allowed when resolved.
-### 7.7 Resolve `POST …/resolve` — `impact_ended_at` ∈ [started_at, now] (422 otherwise), cause, summary 10–5,000 →
+### 7.7 Resolve `POST …/resolve` — `impact_ended_at` ∈ [started_at floored to the minute, now] (422 otherwise; a value inside started_at's minute is stored as started_at, P9A-QA-2), cause, summary 10–5,000 →
 status resolved, `resolved_at` = now, `resolved_by`, final `status_change` update with the summary; mail; audit.
 ### 7.8 Metrics `GET …/metrics` → `IncidentMetrics`: first affected component with error/p95 series (API or a provider);
 72 five-minute points from `health_samples` over 6 h ending at resolved_at + 30 min or now; `normal_p95_ms` = median

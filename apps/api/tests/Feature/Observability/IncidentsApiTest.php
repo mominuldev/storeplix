@@ -164,6 +164,20 @@ class IncidentsApiTest extends TestCase
         $this->assertSame(1, $this->platformQuery(AuditLog::class)->where('action', 'incident.note_added')->count());
     }
 
+    public function test_resolve_accepts_impact_end_in_the_start_minute_and_clamps_it(): void
+    {
+        // P9A-QA-2: the dialog has minute precision, so "now" in the start minute floors to before started_at.
+        $this->travelTo(CarbonImmutable::parse('2026-12-01T10:15:40Z'));
+        $open = $this->open()->json('data');
+        $this->travel(5)->seconds();
+        $this->as($this->support)->postJson("/api/v1/admin/incidents/{$open['id']}/resolve", [
+            'revision' => 1, 'impact_ended_at' => '2026-12-01T10:15:00Z', 'cause' => 'unknown', 'summary' => 'Opened by mistake, closing right away.',
+        ])->assertOk()->assertJsonPath('data.status', 'resolved')->assertJsonPath('data.impact_ended_at', $open['started_at']);
+        $this->as($this->support)->postJson("/api/v1/admin/incidents/{$this->open()->json('data.id')}/resolve", [
+            'revision' => 1, 'impact_ended_at' => '2026-12-01T10:14:59Z', 'cause' => 'unknown', 'summary' => 'Before the start minute is still refused.',
+        ])->assertStatus(422)->assertJsonValidationErrors('impact_ended_at', 'error.details');
+    }
+
     public function test_edit_details_and_owner_rules(): void
     {
         $id = $this->open()->json('data.id');

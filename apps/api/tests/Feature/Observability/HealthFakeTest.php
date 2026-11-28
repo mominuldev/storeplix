@@ -86,6 +86,19 @@ class HealthFakeTest extends TestCase
         $this->assertTrue(app(HealthReporter::class)->summary()['stale']);
     }
 
+    public function test_clear_then_normal_reads_all_systems_normal(): void
+    {
+        // P9A-QA-1: --clear must drop the scenario's provider windows, or Pathao stays degraded after switching to normal.
+        $this->staffUser(PlatformRole::SuperAdmin);
+        $this->artisan('health:fake', ['--scenario' => 'degraded', '--days' => 1, '--hold' => true])->assertSuccessful();
+        $this->artisan('health:fake', ['--clear' => true])->assertSuccessful();
+        $this->artisan('health:fake', ['--scenario' => 'normal', '--days' => 1, '--hold' => true])->assertSuccessful();
+        $this->travel(1)->minutes();
+        $this->artisan('health:check')->assertSuccessful();
+        $summary = app(HealthReporter::class)->summary();
+        $this->assertSame('operational', $summary['overall_status'], json_encode($summary['worst']));
+    }
+
     public function test_outage_scenario_fires_provider_down(): void
     {
         $this->artisan('health:fake', ['--scenario' => 'outage', '--days' => 1])->assertSuccessful();

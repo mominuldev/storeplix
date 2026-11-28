@@ -217,8 +217,13 @@ final class IncidentService
         $row = ObservabilityDb::transaction(function () use ($incident, $revision, $impactEndedAt, $cause, $summary, $staff): Incident {
             $row = $this->guard($incident->id, $revision);
             $now = CarbonImmutable::now();
-            if ($impactEndedAt->lt($row->started_at) || $impactEndedAt->gt($now)) {
+            // The dialog picks minutes, so a value inside started_at's minute is accepted and clamped to started_at (P9A-QA-2).
+            $started = CarbonImmutable::instance($row->started_at);
+            if ($impactEndedAt->lt($started->startOfMinute()) || $impactEndedAt->gt($now)) {
                 throw ValidationException::withMessages(['impact_ended_at' => ['Impact must end between the incident start and now.']]);
+            }
+            if ($impactEndedAt->lt($started)) {
+                $impactEndedAt = $started;
             }
             $row->forceFill([
                 'status' => Incident::RESOLVED,
