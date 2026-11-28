@@ -1,0 +1,88 @@
+// Store Plix log shipping (PHASE-9A-CONTRACT §3.3, P9A-2, ADR 0031): Grafana Alloy reads the compose containers'
+// stdout/stderr through the Docker socket (mounted read-only), keeps only Store Plix app services, parses JSON lines
+// and pushes to Loki. Stream labels are ONLY `service` and `level` (S361): tenant, store, user and request ids stay
+// in the JSON body and are queried with `| json`. Non-JSON lines (nginx, postgres, redis) ship as raw text with
+// `service` only. Check formatting with `alloy fmt` (CI job observability-config).
+
+logging {
+	level  = "warn"
+	format = "logfmt"
+}
+
+// Containers of the `storeplix` compose project only.
+discovery.docker "containers" {
+	host             = "unix:///var/run/docker.sock"
+	refresh_interval = "15s"
+
+	filter {
+		name   = "label"
+		values = ["com.docker.compose.project=storeplix"]
+	}
+}
+
+discovery.relabel "storeplix" {
+	targets = discovery.docker.containers.targets
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		target_label  = "service"
+	}
+
+	// The monitoring stack itself and one-shot helpers are not shipped.
+	rule {
+		source_labels = ["service"]
+		regex         = "prometheus|alertmanager|grafana|loki|alloy|node-exporter|postgres-exporter|redis-exporter|js-deps"
+		action        = "drop"
+	}
+}
+
+loki.source.docker "storeplix" {
+	host       = "unix:///var/run/docker.sock"
+	targets    = discovery.relabel.storeplix.output
+	forward_to = [loki.process.storeplix.receiver]
+}
+
+loki.process "storeplix" {
+	forward_to = [loki.write.loki.receiver]
+
+	// Defence in depth for lines the apps do not redact themselves (nginx access lines carry the query string):
+	// secret query parameter values become [redacted] (same names as P9A-8, plus phone).
+	stage.replace {
+		expression = "[?&](?:token|key|signature|code|otp|password|secret|phone)=([^&\\s\"]+)"
+		replace    = "[redacted]"
+	}
+
+	// JSON lines (API, workers, scheduler, storefront): `level` (or Monolog's `level_name`) → one of a fixed set.
+	stage.match {
+		selector = "{service=~\".+\"} |~ \"^[{]\""
+
+		stage.json {
+			expressions = {
+				level      = "",
+				level_name = "",
+			}
+		}
+
+		stage.template {
+			source   = "level"
+			template = "{{ $l := ToLower (printf \"%v\" (or .level_name .level \"\")) }}{{ if or (eq $l \"100\") (eq $l \"debug\") }}debug{{ else if or (eq $l \"200\") (eq $l \"info\") }}info{{ else if or (eq $l \"250\") (eq $l \"notice\") }}notice{{ else if or (eq $l \"300\") (eq $l \"warning\") (eq $l \"warn\") }}warning{{ else if or (eq $l \"400\") (eq $l \"error\") }}error{{ else if or (eq $l \"500\") (eq $l \"critical\") (eq $l \"fatal\") }}critical{{ else if or (eq $l \"550\") (eq $l \"alert\") }}alert{{ else if or (eq $l \"600\") (eq $l \"emergency\") }}emergency{{ else }}unknown{{ end }}"
+		}
+
+		stage.labels {
+			values = {
+				level = "",
+			}
+		}
+	}
+
+	// Whatever discovery or the stages added, only these two labels reach Loki.
+	stage.label_keep {
+		values = ["service", "level"]
+	}
+}
+
+loki.write "loki" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}

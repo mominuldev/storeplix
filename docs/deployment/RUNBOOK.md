@@ -773,3 +773,226 @@ hourly run tries again.
 The tables are additive. Rolling back the release only stops the scheduler entry and hides the pages; keep the tables
 (forward-only migrations). Restoring the release later: the hourly catch-up fills up to 7 missing days, the backfill
 anything older.
+
+---
+
+## 13. Observability (Phase 9a)
+
+Sources: PHASE-9A-CONTRACT §3–§8, §10.4 (P9A-1 – P9A-34), ADR 0031, OPEN-QUESTIONS Q370–Q392. Owner: INFRA (this
+section), API (metrics, health, alerts, incidents).
+
+How it fits together: every API, worker, scheduler and storefront line is one JSON object on stdout/stderr with a
+`request_id` (also returned as `X-Request-Id` on every response and written by nginx as `rid=`). With the compose
+**`observability` profile** on, Grafana Alloy ships those lines to Loki (labels `service` and `level` only), Prometheus
+scrapes the API's `GET /api/v1/internal/metrics` through the internal nginx listener `:8001` plus node, postgres and
+redis exporters, and Alertmanager emails (and optionally calls one webhook) when a rule in
+`infrastructure/observability/prometheus/rules/storeplix.rules.yml` fires. Independently of the profile, the API's
+scheduler runs `health:check` and `alerts:evaluate` every minute; that path feeds super admin → **Integration health**
+and opens incidents automatically, so the screens work with the profile off. Errors go to a Sentry-compatible
+endpoint when a DSN is set.
+
+### 13.1 Enabling the profile
+Local:
+```bash
+# .env (from infrastructure/docker/.env.example): METRICS_TOKEN set (>= 32 chars), GRAFANA_ADMIN_PASSWORD set,
+# optionally OBSERVABILITY_PROMETHEUS_URL=http://prometheus:9090 and OBSERVABILITY_GRAFANA_URL=http://localhost:3011
+docker compose --profile observability up -d
+docker compose --profile observability ps        # prometheus, alertmanager, grafana, loki, alloy, 3 exporters
+```
+- Grafana http://localhost:3011 (admin / `GRAFANA_ADMIN_PASSWORD`; anonymous access and sign-up are off), Prometheus
+  http://localhost:9090, Alertmanager http://localhost:9093, Loki http://localhost:3100. All bound to 127.0.0.1.
+- Alert mail goes to Mailpit (http://localhost:8025) by default.
+- `docker compose up` without the profile starts none of these. `docker compose --profile observability down` stops
+  them; their data stays in the `prometheus_data`, `loki_data`, `grafana_data`, `alertmanager_data`, `alloy_data`
+  volumes. Never use `down -v` on the dev stack: it also deletes `pgdata`.
+- After changing `METRICS_TOKEN`, recreate both sides: `docker compose up -d api scheduler prometheus` (13.5).
+
+Production placement (**Q390, default in effect**): the profile runs on a **separate small VM** (2 vCPU, 4 GB, 50 GB
+disk is plenty at launch, 13.8) so monitoring survives an app-host failure. Differences from the local stack:
+- Prometheus targets: copy `prometheus.yml` and replace the compose names with private addresses (`nginx:8001` → each
+  app host's private IP `:8001`, `node-db` → the DB host's node-exporter, `postgres`/`redis` → the exporters that run
+  next to them). Port 8001 must be open **only** to the monitoring VM (security group / firewall); never on the
+  public load balancer (P9A-13).
+- Alloy runs on **every app host** (it reads that host's Docker socket) and pushes to the monitoring VM's Loki over the
+  private network (`loki.write` URL). Loki, Prometheus, Alertmanager and Grafana listen on the private interface only;
+  staff reach Grafana over VPN or `ssh -L 3011:127.0.0.1:3011 <monitoring-vm>`. Set `OBSERVABILITY_GRAFANA_URL` to the
+  URL staff actually use, else the button stays hidden.
+- `OBSERVABILITY_PROMETHEUS_URL=http://<monitoring-vm-private-ip>:9090` on the scheduler, so the in-app `db_cpu` rule
+  has data.
+- Alertmanager: real SMTP (`ALERTMANAGER_SMTP_*`, `ALERTMANAGER_SMTP_REQUIRE_TLS=true`), `ALERTMANAGER_EMAIL_TO` = the
+  on-call list (Q388), optional `ALERTMANAGER_WEBHOOK_URL`.
+
+### 13.2 Environment
+App (web, every worker, scheduler — one env block, see §4):
+
+| Key | Default | Notes |
+|---|---|---|
+| `LOG_STACK` | `single` (`json` in compose and production) | `json` = one object per line on stderr (P9A-3) |
+| `REDIS_OBSERVABILITY_DB` | `2` | Metrics counters and 1-minute windows (TTL 2 h) |
+| `METRICS_TOKEN` | empty (route answers 404) | >= 32 chars in production (boot refuses shorter); same value as Prometheus' token file |
+| `OBSERVABILITY_NODE_ID` | hash of the hostname | Row key of the readiness DB probe |
+| `OBSERVABILITY_API_READY_URL` / `_STOREFRONT_HEALTH_URL` / `_MERCHANT_DASHBOARD_URL` | compose service URLs | Internal probe targets of `health:check` (env only, never input) |
+| `OBSERVABILITY_PROMETHEUS_URL` | empty → `db_cpu` shows No data | Prometheus base URL for the in-app `db_cpu` rule |
+| `OBSERVABILITY_DB_CPU_QUERY` | node-exporter CPU % for `job="node-db"` | Change only if the DB host's job is named differently |
+| `OBSERVABILITY_ONCALL_EMAILS` | empty → `SUPPORT_TEAM_EMAIL` | Incident opened / resolved mail (Q388) |
+| `OBSERVABILITY_SENTRY_URL`, `OBSERVABILITY_GRAFANA_URL` | empty (buttons hidden) | Links on Integration health |
+| `SENTRY_LARAVEL_DSN`, `SENTRY_ENVIRONMENT`, `APP_RELEASE` | empty, `APP_ENV`, `dev` | 13.6 |
+
+SPAs / storefront (build time): `VITE_SENTRY_DSN`, `VITE_SENTRY_ENVIRONMENT`, `VITE_APP_RELEASE` (merchant dashboard and
+super admin, each its own project); `SENTRY_DSN`, `NEXT_PUBLIC_SENTRY_DSN`, `SENTRY_ENVIRONMENT`,
+`NEXT_PUBLIC_APP_RELEASE` (storefront). Compose maps them from `MERCHANT_SENTRY_DSN`, `ADMIN_SENTRY_DSN`,
+`STOREFRONT_SENTRY_DSN` and `GIT_SHA`.
+
+Monitoring stack: `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`, `ALERTMANAGER_SMTP_HOST` / `_PORT` / `_FROM` /
+`_USERNAME` / `_PASSWORD` / `_REQUIRE_TLS`, `ALERTMANAGER_EMAIL_TO`, `ALERTMANAGER_WEBHOOK_URL` (empty = no webhook
+receiver), `POSTGRES_EXPORTER_USER` / `_PASSWORD`, ports `GRAFANA_PORT` 3011, `PROMETHEUS_PORT` 9090,
+`ALERTMANAGER_PORT` 9093, `LOKI_PORT` 3100. The Alertmanager config is rendered from `alertmanager.yml.tmpl` at start
+into the container's `/tmp` (it contains the SMTP password); a value with a single quote breaks the YAML, so avoid
+`'` in SMTP passwords.
+
+### 13.3 Where to look first
+1. **Super admin → Integration health**: what is down or degraded now, queues over threshold, alert rules firing,
+   open incidents. Works without the profile. "Health data is stale" = `health:check` hasn't finished for 3 min:
+   the scheduler is the problem (13.4 `scheduler_heartbeat`).
+2. **Grafana → Store Plix · Logs** with the **request id**: take `X-Request-Id` from the failing response (browser
+   devtools, the merchant's screenshot of an error, a Sentry event tag `request_id`, an `ApiError.requestId`) and paste
+   it into the *Request id* box. You get the nginx line (`rid=`), the API lines, any queued job it dispatched (the id
+   follows jobs through Laravel `Context`) and the storefront lines, in order. Add `| json` filters in Explore for
+   `tenant_id`, `store_id`, `route`, `job`.
+3. **Grafana → Store Plix · API & queues**: 5xx share, p95 by route, queue ages, scheduler heartbeat, the in-app alert
+   rules. **Store Plix · Providers**: outcomes and p95 per provider. **Store Plix · Infrastructure**: host CPU,
+   Postgres connections and transactions, Redis memory.
+4. **Sentry** (when configured): the exception with stack trace, tagged `request_id`, `tenant_id`, `store_id`.
+5. **Alertmanager** http://localhost:9093 (or via the tunnel): what is firing on the Prometheus path, silences.
+
+### 13.4 Alerts
+Two paths, one set of thresholds (P9A-15): Prometheus → Alertmanager **mails** (sev1/sev2 also call the webhook; sev3
+is mail only), and the in-app evaluator **opens an incident** in super admin (never resolves it; staff do). Thresholds:
+`config/observability.php` and `storeplix.rules.yml` must stay equal (Pest parity test); change both in one PR.
+Alertmanager groups by rule and component, waits 30 s before the first mail and repeats every 4 h while firing.
+
+**`api_5xx_rate`** (sev1) — 5xx > 1 % of >= 100 requests over 5 min (`StoreplixApi5xxRate`).
+- Check: API & queues → *5xx rate* and *p95 by route* (which routes); Logs with `service=api`, level `error`;
+  Sentry for the top new exception. Did a deploy just happen? Is Postgres or Redis down (Infrastructure dashboard,
+  Integration health)?
+- Do: a bad release → roll back (§7.1). Database/Redis outage → fix that first; the 5xx follow. A single provider
+  route failing (e.g. checkout through one gateway) → see `provider_down`. Update the incident timeline as you go.
+
+**`api_p95_latency`** (sev3) — p95 > 500 ms over 10 min with >= 100 requests (`StoreplixApiP95Latency`; the 9.3
+load-test target). Mail only.
+- Check: *p95 by route* (one route or all?); Postgres connections % and CPU (`db_cpu`); long queries:
+  ```sql
+  select pid, now() - query_start as age, state, left(query, 120)
+  from pg_stat_activity where state <> 'idle' order by age desc limit 20;
+  ```
+  Redis latency; a heavy job (`analytics:aggregate` at :20, imports) on the same host.
+- Do: cancel a runaway query (`select pg_cancel_backend(<pid>);`), move the job off-peak, scale web (ADR 0010).
+  One slow route → open a bug with the route name and request ids.
+
+**`queue_wait`** (sev2) — oldest ready job on a queue > 300 s, per queue (`StoreplixQueueWait`, label `queue`).
+- Check: `docker compose ps queue-<name>` (the worker for that queue, see the compose header for the mapping; `feeds`
+  runs on the `redis-feeds` connection); Logs with `service=queue-<name>` for `job.failed` lines; failed jobs 24 h on
+  Integration health; is the provider behind that queue down (`sms`, `webhooks-out`, `tracking`)?
+- Do: restart the worker (`docker compose restart queue-<name>`, production: the process manager); add replicas for a
+  backlog; for a provider outage let the queue drain after recovery (jobs keep their own retry rules). Never flush a
+  queue key in Redis.
+
+**`db_cpu`** (sev2) — database host CPU > 80 % averaged over 10 min (`StoreplixDbCpu`, node-exporter `job="node-db"`).
+- Check: Infrastructure → *CPU busy %*; the long-query SQL above; connections by state; scheduled heavy work.
+  On managed Postgres (no node-exporter, Q391) this rule never fires and shows **No data** in super admin; use the
+  provider console instead.
+- Do: cancel the offender; if it is steady load, plan the 9.5 read replica / a bigger instance.
+
+**`redis_memory`** (sev2) — Redis used memory > 85 % of `maxmemory` (else of system memory) (`StoreplixRedisMemory`).
+- Check: `docker compose exec redis redis-cli info memory`, `redis-cli --bigkeys`, Infrastructure → *Keys by
+  database* (db 2 = observability windows, TTL 2 h; db 0/1 = cache, sessions, queues). A queue backlog
+  (`queue_wait`) grows memory too.
+- Do: drain the backlog; raise `maxmemory` or the instance size. Never `FLUSHALL`: it drops queues and sessions.
+
+**`scheduler_heartbeat`** (sev2) — no heartbeat for > 180 s (`StoreplixSchedulerHeartbeat`).
+- Check: `docker compose ps scheduler`, Logs with `service=scheduler`. Redis reachable? (`onOneServer` locks live in
+  Redis.) Integration health shows "Health data is stale" at the same time.
+- Do: restart the scheduler. Missed minutes are recorded by the evaluator (P9A-25: it opens or annotates the
+  `scheduler_heartbeat` incident with the gap). Check that `payments:expire`, `domains:check` and billing caught up
+  (§6).
+
+**`provider_down`** (sev2) — a provider's status is down: the 3 most recent windows with >= 3 calls in 15 min each had
+>= 50 % errors or timeouts (`StoreplixProviderDown`, label `component`).
+- Check: Integration health card for that provider (p95, error rate, merchants connected); Providers dashboard;
+  Logs for `api.call` / provider errors; the provider's own status page. Several providers down at once → our egress
+  or DNS, not theirs.
+- Do: nothing on our side fixes a provider outage: keep the incident updated, tell support (they answer merchants),
+  and watch for recovery. If only platform credentials fail (platform SMS, Cloudflare, Anthropic), check those
+  secrets and quotas.
+
+**`StoreplixScrapeDown`** (sev2, Prometheus only) — a target has been unreachable for 2 min (label `job`).
+- `job="storeplix-api"`: from the Prometheus container,
+  `docker compose exec prometheus sh -c 'wget -qSO- --header "Authorization: Bearer $(cat /prometheus/metrics_token)" http://nginx:8001/api/v1/internal/metrics | head'`.
+  404 = `METRICS_TOKEN` empty on the API; 401 = tokens differ (13.5); 429 = scraped too often; connection refused =
+  nginx or the internal listener. While it is down the API-based alerts are inhibited (no double page).
+- Exporter, Loki or Alloy job: `docker compose --profile observability ps`, restart the container.
+
+### 13.5 Rotating `METRICS_TOKEN`
+1. `openssl rand -hex 32` into the secret manager (never into a log, a ticket or the repo).
+2. Update the API env (web, workers and scheduler share one block) and restart them (rolling).
+3. Update Prometheus' `METRICS_TOKEN` and recreate it (`docker compose up -d prometheus`): the entrypoint rewrites
+   `/prometheus/metrics_token`. Between steps 2 and 3 scrapes get 401; under 2 minutes no alert fires.
+4. Check Prometheus → Status → Targets: `storeplix-api` is UP.
+
+### 13.6 Sentry
+- Sentry hosting is **Q389 (open, default in effect)**: nothing is reported until a DSN is set. Any Sentry-compatible
+  endpoint works (sentry.io or self-hosted GlitchTip).
+- Create four projects (api, merchant-dashboard, super-admin, storefront). Set `SENTRY_LARAVEL_DSN` on web, workers
+  and scheduler; `VITE_SENTRY_DSN` for each SPA build; `SENTRY_DSN` + `NEXT_PUBLIC_SENTRY_DSN` for the storefront.
+  `VITE_*` and `NEXT_PUBLIC_*` are baked in at **build** time: rebuild the image after changing them. Browser DSNs are
+  public by design; the API DSN is a secret.
+- Release = git SHA (`GIT_SHA` → `APP_RELEASE` / `VITE_APP_RELEASE` / `NEXT_PUBLIC_APP_RELEASE`); environment = the
+  deploy environment. No source maps are uploaded in 9a (Q392).
+- In each project: data scrubbing on (default), IP addresses not stored, event retention 30 days (P9A-14).
+- Smoke test after setting the API DSN: `php artisan tinker` → `\Sentry\captureMessage('sentry smoke test');` and see
+  the event arrive with release and environment. Empty DSN = SDKs not initialised, no network call.
+
+### 13.7 Exporters in production
+- **postgres-exporter** connects locally as the container superuser. In production use a dedicated role:
+  ```sql
+  CREATE ROLE storeplix_monitor LOGIN PASSWORD '<from the secret manager>' CONNECTION LIMIT 3;
+  GRANT pg_monitor TO storeplix_monitor;
+  ```
+  and set `POSTGRES_EXPORTER_USER=storeplix_monitor`, `POSTGRES_EXPORTER_PASSWORD`. It reads statistics only.
+- **node-exporter** must run on the **database host** for `db_cpu` (job `node-db`, Q391). On managed Postgres there is
+  none: `db_cpu` stays No data.
+- **redis_exporter** next to Redis (or `REDIS_ADDR` pointing at the managed endpoint, with its password via
+  `REDIS_PASSWORD`).
+
+### 13.8 Retention and disk sizing (P9A-14)
+| Store | Retention | Where set | Sizing rule of thumb |
+|---|---|---|---|
+| Loki | 14 days (336 h) | `loki.yml` `limits_config.retention_period` + compactor | ~10 % of raw log volume after compression: 50 req/s ≈ 2 GB raw/day ≈ 200–300 MB/day ≈ 4 GB for 14 days |
+| Prometheus | 15 days | `--storage.tsdb.retention.time=15d` (compose) | ~1–2 bytes/sample: ~10 k series at 15–30 s ≈ 0.5–1 GB for 15 days |
+| `health_samples` | 30 days | `health:prune` (daily 03:55 UTC) | small |
+| Redis windows | 2 hours | key TTL | small |
+| Incidents | kept | — | small |
+| Sentry | project setting (30 days recommended) | Sentry | — |
+
+Budget 20 GB for the monitoring volumes at launch and alert on the host disk (Infrastructure → *Disk used %*). Longer
+retention is a later decision (Q392); don't change it ad hoc.
+
+### 13.9 When the monitoring host is down
+- Nothing user-facing breaks: the apps only write to stdout and expose one endpoint.
+- Lost while it is down: Loki ingestion (Alloy retries for a while, then drops lines), Prometheus samples, and
+  **paging by mail** (the Prometheus path). The in-app path keeps working: Integration health stays live and the
+  evaluator still opens incidents and mails on-call (P9A-31) — check super admin while the stack is restored.
+- Restore: start the VM, `docker compose --profile observability up -d`, check Prometheus targets and Grafana. Data
+  volumes survive restarts; a lost disk only loses history within the retention windows.
+
+### 13.10 Switching log shipping to Better Stack (managed alternative, Q372)
+No app change: the apps keep writing JSON to stdout. Replace the `loki.write "loki"` block in
+`infrastructure/observability/alloy/config.alloy` with Better Stack's Loki-compatible push endpoint (URL and source
+token from Better Stack, token in an env var, never in the file), keep the `service`/`level` label rule, and stop the
+`loki` service. Grafana's Loki datasource can then be removed or pointed at Better Stack.
+
+### 13.11 Rollback
+The profile is additive: `docker compose --profile observability down` removes the stack without touching the apps.
+To go back to plain-text logs set `LOG_STACK=single` and restart web, workers and the scheduler. The `X-Request-Id`
+header and the `:8001` listener are harmless to keep. The Phase 9a tables are forward-only (§3); the in-app health and
+incident features are rolled back with the API release (§7.1).

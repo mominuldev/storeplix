@@ -17,6 +17,13 @@
 #   Prod-like SPA hosts (Phase 4.7, Nginx same-origin /api + /sanctum proxy):
 #                                http://app.localhost  /  http://admin.localhost
 #
+# Observability (Phase 9a, PHASE-9A-CONTRACT §8, RUNBOOK §13) — OFF unless the profile is named:
+#   docker compose --profile observability up -d
+#   Grafana ............ http://localhost:3011   Prometheus ... http://localhost:9090
+#   Alertmanager ....... http://localhost:9093   Loki ......... http://localhost:3100   (all bound to 127.0.0.1)
+#   Needs METRICS_TOKEN (>= 32 chars) in .env for the API scrape; alert mail goes to Mailpit by default.
+#   Without the profile no monitoring container runs; the app still logs JSON (LOG_STACK=json) with a request id.
+#
 # Ports (dev defaults moved off 8000/5173/5174/3000 so Store Plix can run beside other local projects)
 #   - Node dev servers listen on the SAME port inside and outside the container: storefront 3010, merchant 5183,
 #     super-admin 5184. Their package.json dev scripts already pass --port, so the compose command, the published
@@ -86,7 +93,10 @@ name: storeplix
 x-api-env: &api-env
   APP_ENV: local
   APP_DEBUG: "true"
-  LOG_CHANNEL: stderr
+  # Phase 9a (P9A-3): one JSON object per line on stderr (channel `json` in config/logging.php), shipped by Alloy
+  # when the observability profile runs. LOG_STACK=single restores the old plain-text file log.
+  LOG_CHANNEL: stack
+  LOG_STACK: ${LOG_STACK:-json}
   APP_URL: http://localhost:${API_PORT:-8010}
   DB_CONNECTION: pgsql
   DB_HOST: postgres
@@ -199,6 +209,26 @@ x-api-env: &api-env
   BILLING_OPS_EMAIL: ${BILLING_OPS_EMAIL:-billing-ops@storeplix.test}
   # Phase 8.9d (QA P89D-QA-A4): feed syncs (up to 900 s) on their own queue connection, retry_after 960 s.
   FEEDS_QUEUE_CONNECTION: redis-feeds
+  # Phase 9a observability (PHASE-9A-CONTRACT §10.4). Metrics counters live in their own Redis DB (P9A-11).
+  # METRICS_TOKEN: bearer for GET /api/v1/internal/metrics, served only on nginx:8001 (never published). Empty → the
+  # route answers 404 (contract default); the observability profile needs it set (>= 32 chars, same value Prometheus
+  # reads). OBSERVABILITY_NODE_ID / OBSERVABILITY_DB_CPU_QUERY / OBSERVABILITY_ALERT_* are left unset on purpose:
+  # an empty env value would reach config() as "" instead of the default.
+  REDIS_OBSERVABILITY_DB: ${REDIS_OBSERVABILITY_DB:-2}
+  METRICS_TOKEN: ${METRICS_TOKEN:-}
+  OBSERVABILITY_API_READY_URL: ${OBSERVABILITY_API_READY_URL:-http://nginx:8000/api/v1/health/ready}
+  OBSERVABILITY_STOREFRONT_HEALTH_URL: ${OBSERVABILITY_STOREFRONT_HEALTH_URL:-http://storefront:3010/api/health}
+  OBSERVABILITY_MERCHANT_DASHBOARD_URL: ${OBSERVABILITY_MERCHANT_DASHBOARD_URL:-http://merchant-dashboard:5183/}
+  # Empty → the in-app db_cpu rule reports no_data. With the profile on: http://prometheus:9090.
+  OBSERVABILITY_PROMETHEUS_URL: ${OBSERVABILITY_PROMETHEUS_URL:-}
+  # Empty → SUPPORT_TEAM_EMAIL (Q388). Integration health buttons: empty URL = hidden.
+  OBSERVABILITY_ONCALL_EMAILS: ${OBSERVABILITY_ONCALL_EMAILS:-}
+  OBSERVABILITY_SENTRY_URL: ${OBSERVABILITY_SENTRY_URL:-}
+  OBSERVABILITY_GRAFANA_URL: ${OBSERVABILITY_GRAFANA_URL:-}
+  # Sentry (P9A-9): empty DSN = SDK not initialised, nothing is sent. Release = git SHA.
+  SENTRY_LARAVEL_DSN: ${SENTRY_LARAVEL_DSN:-}
+  SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-local}
+  APP_RELEASE: ${GIT_SHA:-dev}
   # MERCHANT_APP_URL (above) is the only billing return redirect target ({MERCHANT_APP_URL}/settings/plan?payment=…).
 
 x-api-common: &api-common
@@ -582,6 +612,7 @@ services:
     ports:
       - "${API_PORT:-8010}:8000"     # API
       - "${HTTP_PORT:-80}:80"        # wildcard storefront hosts
+      # :8001 (conf.d/metrics.conf, Prometheus scrape of /api/v1/internal/metrics) is deliberately NOT published.
     volumes:
       - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./infrastructure/nginx/conf.d:/etc/nginx/conf.d:ro
@@ -625,10 +656,16 @@ services:
       STOREFRONT_EDITOR_ORIGINS: ${STOREFRONT_EDITOR_ORIGINS:-http://localhost:5183}
       STOREFRONT_API_KEY: ${STOREFRONT_API_KEY:-dev-storefront-key-change-me}
       PLATFORM_DOMAIN: ${PLATFORM_DOMAIN:-storeplix.test}
+      # Phase 9a (§3.4): empty DSN = Sentry off (server and browser). The browser DSN is public by design.
+      SENTRY_DSN: ${STOREFRONT_SENTRY_DSN:-}
+      NEXT_PUBLIC_SENTRY_DSN: ${STOREFRONT_SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-local}
+      NEXT_PUBLIC_APP_RELEASE: ${GIT_SHA:-dev}
     ports:
       - "${STOREFRONT_PORT:-3010}:3010"
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "--header", "Host: demo.localhost", "http://127.0.0.1:3010/"]
+      # Phase 9a (§4.4): liveness route, no API call and no tenant resolution.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3010/api/health"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -644,6 +681,10 @@ services:
       # Dev-server proxy target for /api and /sanctum (PHASE-4-CONTRACT §7.1). php-fpm has no HTTP listener,
       # so the target is the nginx API server inside the compose network (not api:8000).
       VITE_API_PROXY_TARGET: http://nginx:8000
+      # Phase 9a (§3.4): empty DSN = Sentry never loaded (the chunk is not even fetched). Public by design when set.
+      VITE_SENTRY_DSN: ${MERCHANT_SENTRY_DSN:-}
+      VITE_SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-local}
+      VITE_APP_RELEASE: ${GIT_SHA:-dev}
     ports:
       - "${MERCHANT_PORT:-5183}:5183"
     healthcheck:
@@ -663,6 +704,10 @@ services:
       # Dev-server proxy target for /api and /sanctum (PHASE-4-CONTRACT §7.1). php-fpm has no HTTP listener,
       # so the target is the nginx API server inside the compose network (not api:8000).
       VITE_API_PROXY_TARGET: http://nginx:8000
+      # Phase 9a (§3.4): empty DSN = Sentry never loaded (the chunk is not even fetched). Public by design when set.
+      VITE_SENTRY_DSN: ${ADMIN_SENTRY_DSN:-}
+      VITE_SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-local}
+      VITE_APP_RELEASE: ${GIT_SHA:-dev}
     ports:
       - "${ADMIN_PORT:-5184}:5184"
     healthcheck:
@@ -671,6 +716,222 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Phase 9a observability profile (PHASE-9A-CONTRACT §8.1, ADR 0031, RUNBOOK §13). Every service below has
+  # `profiles: ["observability"]`, so `docker compose up` without `--profile observability` never starts them.
+  # Images pinned to exact tag + digest, each released >= 14 days before pinning (2026-11-28). Published ports are
+  # bound to 127.0.0.1 only (S361); exporters publish nothing. Retention: Prometheus 15 d (flag below), Loki 14 d
+  # (loki.yml compactor), P9A-14. Production placement (Q390 default): this profile on a separate small VM.
+  # ---------------------------------------------------------------------------------------------------------------
+
+  # Prometheus 3.16.0 (2026-11-05). The scrape bearer is written from METRICS_TOKEN to a 0600 file at start
+  # (prometheus.yml `credentials_file`), never into the config. Rules: prometheus/rules/storeplix.rules.yml.
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    profiles: ["observability"]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - umask 077 && printf '%s' "$${METRICS_TOKEN}" > /prometheus/metrics_token && exec /bin/prometheus "$$@"
+      - --
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.external-url=http://localhost:${PROMETHEUS_PORT:-9090}
+    environment:
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+    volumes:
+      - ./infrastructure/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/observability/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  # Alertmanager 0.35.0 (2026-11-09). Config rendered from alertmanager.yml.tmpl by render.sh into /tmp at start
+  # (holds the SMTP password; not in a volume). Email + one generic webhook (omitted when ALERTMANAGER_WEBHOOK_URL is
+  # empty). Defaults send to Mailpit (http://localhost:8025). Single instance: clustering off.
+  alertmanager:
+    image: prom/alertmanager:v0.35.0@sha256:e638797febd034838eca8b98cdbd46f951e9bf7f178777aa8669167406a9946c
+    profiles: ["observability"]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - /bin/sh /etc/alertmanager/render.sh /etc/alertmanager/alertmanager.yml.tmpl /tmp/alertmanager.yml && exec /bin/alertmanager "$$@"
+      - --
+    command:
+      - --config.file=/tmp/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+      - --web.external-url=http://localhost:${ALERTMANAGER_PORT:-9093}
+    environment:
+      ALERTMANAGER_SMTP_HOST: ${ALERTMANAGER_SMTP_HOST:-mailpit}
+      ALERTMANAGER_SMTP_PORT: ${ALERTMANAGER_SMTP_PORT:-1025}
+      ALERTMANAGER_SMTP_FROM: ${ALERTMANAGER_SMTP_FROM:-alerts@storeplix.test}
+      ALERTMANAGER_SMTP_USERNAME: ${ALERTMANAGER_SMTP_USERNAME:-}
+      ALERTMANAGER_SMTP_PASSWORD: ${ALERTMANAGER_SMTP_PASSWORD:-}
+      ALERTMANAGER_SMTP_REQUIRE_TLS: ${ALERTMANAGER_SMTP_REQUIRE_TLS:-false}
+      ALERTMANAGER_EMAIL_TO: ${ALERTMANAGER_EMAIL_TO:-oncall@storeplix.test}
+      ALERTMANAGER_WEBHOOK_URL: ${ALERTMANAGER_WEBHOOK_URL:-}
+    volumes:
+      - ./infrastructure/observability/alertmanager:/etc/alertmanager:ro
+      - alertmanager_data:/alertmanager
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9093/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  # Grafana 12.4.15 (2026-11-10). Datasources and the four Store Plix dashboards are provisioned read-only from git.
+  # Anonymous access and sign-up off (S361); admin password from GRAFANA_ADMIN_PASSWORD.
+  grafana:
+    image: grafana/grafana:12.4.15@sha256:2894082f6cf7081aefdc1389265c04000812309208c190d75e8c65f7a30e4b7e
+    profiles: ["observability"]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-dev-grafana-change-me}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_SERVER_ROOT_URL: http://localhost:${GRAFANA_PORT:-3011}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/storeplix-api-queues.json
+    volumes:
+      - ./infrastructure/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3011}:3000"
+    depends_on:
+      prometheus:
+        condition: service_started
+      loki:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  # Loki 3.7.10 (2026-11-13): single binary, filesystem storage, 14-day retention (loki/loki.yml). The image is
+  # distroless (no shell, wget or curl), so it has no container healthcheck: Prometheus scrapes loki:3100 and
+  # StoreplixScrapeDown fires when it is down.
+  loki:
+    image: grafana/loki:3.7.10@sha256:b43c257ccfc925d4a50b8717cac61a3b51df8c48d01847936057e5c4075a24a7
+    profiles: ["observability"]
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./infrastructure/observability/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki_data:/loki
+    ports:
+      - "127.0.0.1:${LOKI_PORT:-3100}:3100"
+    restart: unless-stopped
+
+  # Grafana Alloy 1.22.0 (2026-11-13), the Promtail successor (P9A-2). Reads the `storeplix` project's container
+  # logs through the Docker socket (read-only mount; the socket still grants API access, which is why this runs only
+  # in the opt-in profile and never publishes a port). Labels: service, level (S361).
+  alloy:
+    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+    profiles: ["observability"]
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --storage.path=/var/lib/alloy/data
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --disable-reporting
+    volumes:
+      - ./infrastructure/observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy_data:/var/lib/alloy/data
+    depends_on:
+      loki:
+        condition: service_started
+    healthcheck:
+      # No wget/curl in the image; bash's /dev/tcp asks Alloy's own readiness endpoint.
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/12345 && printf 'GET /-/ready HTTP/1.0\r\n\r\n' >&3 && head -n1 <&3 | grep -q ' 200 '
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  # node-exporter 1.12.1 (2026-07-14): CPU/memory/disk of the Docker host, scraped as job `node-db` (locally the
+  # same host runs Postgres; db_cpu, Q391). Production: run it on the DB VM instead.
+  node-exporter:
+    image: prom/node-exporter:v1.12.1@sha256:1b4e4438faca4dd7e001dd445d161a4a2091b0fededa84093b3a8dfeae1f1be0
+    profiles: ["observability"]
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9100/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # postgres-exporter 0.20.1 (2026-07-08). Locally it connects as the container superuser so it can read every
+  # pg_stat_* row of the existing volume (no initdb change). Production: a dedicated role with `pg_monitor` only
+  # (RUNBOOK §13.7) via POSTGRES_EXPORTER_USER / POSTGRES_EXPORTER_PASSWORD.
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e
+    profiles: ["observability"]
+    environment:
+      DATA_SOURCE_URI: postgres:5432/${POSTGRES_DB:-storeplix}?sslmode=disable
+      DATA_SOURCE_USER: ${POSTGRES_EXPORTER_USER:-${POSTGRES_USER:-storeplix}}
+      DATA_SOURCE_PASS: ${POSTGRES_EXPORTER_PASSWORD:-${POSTGRES_PASSWORD:-storeplix}}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9187/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # redis_exporter 1.97.0 (2026-11-04). Redis has no maxmemory locally, so memory % is of total system memory.
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.97.0-alpine@sha256:ae30be386ab25600a8b222538a868d1b156b7e411073f7d2d5208fe79cc98d81
+    profiles: ["observability"]
+    environment:
+      REDIS_ADDR: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9121/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
 
 volumes:
   pgdata:
@@ -683,3 +944,9 @@ volumes:
   nm_types:
   nm_api_client:
   nm_config:
+  # Phase 9a observability profile (created only when the profile runs).
+  prometheus_data:
+  alertmanager_data:
+  grafana_data:
+  loki_data:
+  alloy_data:

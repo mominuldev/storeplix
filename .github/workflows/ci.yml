@@ -29,6 +29,7 @@ jobs:
       api: ${{ steps.filter.outputs.api }}
       web: ${{ steps.filter.outputs.web }}
       themes: ${{ steps.filter.outputs.themes }}
+      observability: ${{ steps.filter.outputs.observability }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -54,6 +55,13 @@ jobs:
               - 'apps/api/resources/themes/**'
               - 'apps/api/app/Domain/Themes/**'
               - 'apps/storefront/themes/**'
+              - '.github/workflows/ci.yml'
+            # Phase 9a (PHASE-9A-CONTRACT §8.4): monitoring stack config, nginx listeners and compose wiring.
+            observability:
+              - 'infrastructure/observability/**'
+              - 'infrastructure/nginx/**'
+              - 'infrastructure/docker/**'
+              - 'docker-compose.yml'
               - '.github/workflows/ci.yml'
 
   # Runs when either side of the theme schema changes, so a packages/themes-only change can't skip the
@@ -442,6 +450,24 @@ jobs:
           [ "${ran:-0}" -ge 1 ] || { echo "::error::no tests in group 'admin-settings'"; exit 1; }
           exit $status
 
+      # Phase 9a (PHASE-9A-CONTRACT §14.1, S350–S363): the `observability` group (request id, JSON log lines + context,
+      # redaction vectors, readiness, metrics endpoint + exposition + label scan, provider recording/status, health
+      # checks, rollup, summary/overview, alert rules, evaluator, rules parity with
+      # infrastructure/observability/prometheus/rules/storeplix.rules.yml) and the `incidents` group (every §10.1 route:
+      # happy, validation, permission matrix, conflict/resolved, audit, on-call mail) must exist and pass on sqlite.
+      # Concurrency (`race`) runs on Postgres only.
+      - name: phase 9a groups (observability, incidents)
+        run: |
+          mkdir -p build
+          rc=0
+          for g in observability incidents; do
+            php artisan test --group=$g --exclude-group perf --exclude-group race --log-junit build/$g.xml || rc=1
+            ran=$(grep -o 'tests="[0-9]*"' build/$g.xml | head -1 | grep -o '[0-9]*' || echo 0)
+            echo "$g tests executed: ${ran}"
+            [ "${ran:-0}" -ge 1 ] || { echo "::error::no tests in group '$g'"; rc=1; }
+          done
+          exit $rc
+
   api-postgres:
     name: api (migrations + tenancy on postgres)
     needs: changes
@@ -752,6 +778,25 @@ jobs:
           DB_DATABASE: storeplix_test
           CACHE_STORE: array
 
+      # Phase 9a (§11): incidents (partial unique index, sequence, CHECKs, jsonb components), incident_updates,
+      # health_samples (upsert on U(component, bucket_start)) and health_probes exist on Postgres; both groups must pass
+      # there too and must not be empty.
+      - name: phase 9a groups (postgres)
+        run: |
+          mkdir -p build
+          rc=0
+          for g in observability incidents; do
+            php artisan test --group=$g --exclude-group perf --exclude-group race --log-junit build/$g-pg.xml || rc=1
+            ran=$(grep -o 'tests="[0-9]*"' build/$g-pg.xml | head -1 | grep -o '[0-9]*' || echo 0)
+            echo "$g tests executed (postgres): ${ran}"
+            [ "${ran:-0}" -ge 1 ] || { echo "::error::no tests in group '$g' on Postgres"; rc=1; }
+          done
+          exit $rc
+        env:
+          DB_CONNECTION: pgsql
+          DB_DATABASE: storeplix_test
+          CACHE_STORE: array
+
   # Phase 4 (PHASE-4-CONTRACT §5.4, §12, §15.4): perf group on the Postgres service. Fails the build when
   # the 5 000-row product import (validate + run) takes > 120 s, or the parallel stock-adjustment test
   # (50 × -1 on 50 → 0, 50 ledger rows) fails. Also fails when the group is empty.
@@ -1045,6 +1090,29 @@ jobs:
             listed=$(grep -cw -- "${t}" "$GITHUB_WORKSPACE/.github/workflows/ci.yml" || true)
             echo "${t}: listed ${listed}x"
             [ "${listed:-0}" -ge 2 ] || { echo "::error::inbox race test ${t} is not in both race lists (api-perf, api-rls)"; fail=1; }
+          done
+          exit $fail
+      # Phase 9a (§14.1): the (`observability` ∪ `incidents`) ∩ `race` tests (two evaluators at once open one incident
+      # per rule + component under the partial unique index; concurrent incident writes) run in the race lists. This guard
+      # DISCOVERS them from the test files (a #[Group('race')] method or class in a file tagged #[Group('observability')]
+      # or #[Group('incidents')]) and fails when there are none or one is missing from the race lists of api-perf and
+      # api-rls, so a new incident race test can't silently not run.
+      - name: phase 9a race list complete (discovered)
+        run: |
+          names=$(grep -rlE "Group\('(observability|incidents)'\)" tests --include='*.php' | xargs -r awk '
+            FNR == 1 { pend = 0; classrace = 0 }
+            /^[[:space:]]*#\[Group\(.race.\)\]/ { pend = 1; next }
+            /^[[:space:]]*(#\[|\/\*\*|\*)/ { next }
+            /^[[:space:]]*((final|abstract|readonly)[[:space:]]+)*class[[:space:]]/ { classrace = pend; pend = 0; next }
+            /function[[:space:]]+test_/ { if (pend || classrace) { match($0, /test_[A-Za-z0-9_]+/); print substr($0, RSTART, RLENGTH) } pend = 0; next }
+            /^[[:space:]]*$/ { next }
+            { pend = 0 }' | sort -u)
+          [ -n "$names" ] || { echo "::error::no race tests in groups 'observability'/'incidents' (§14.1 needs a two-evaluators-one-incident race on Postgres)"; exit 1; }
+          fail=0
+          for t in $names; do
+            listed=$(grep -cw -- "${t}" "$GITHUB_WORKSPACE/.github/workflows/ci.yml" || true)
+            echo "${t}: listed ${listed}x"
+            [ "${listed:-0}" -ge 2 ] || { echo "::error::phase 9a race test ${t} is not in both race lists (api-perf, api-rls)"; fail=1; }
           done
           exit $fail
       # Phase 5a perf budget (§12): checkout p95 < 300 ms, 10-line cart, 50 sequential runs. Runs the
@@ -1427,6 +1495,15 @@ jobs:
       - name: amendment A1 admin-settings (RLS on)
         if: matrix.part == 'phases'
         run: '"$RUNNER_TEMP/run-group.sh" admin-settings lenient --group=admin-settings --exclude-group perf --exclude-group race'
+      # Phase 9a (§11): incidents / incident_updates / health_samples / health_probes are RlsTables::PLATFORM (no
+      # tenant_id); the app role has SELECT/INSERT/UPDATE on health_probes only (readiness), so readiness must pass as
+      # storeplix_app and the admin/scheduler paths on pgsql_admin.
+      - name: phase 9a observability (RLS on)
+        if: matrix.part == 'phases'
+        run: '"$RUNNER_TEMP/run-group.sh" observability lenient --group=observability --exclude-group perf --exclude-group race'
+      - name: phase 9a incidents (RLS on)
+        if: matrix.part == 'phases'
+        run: '"$RUNNER_TEMP/run-group.sh" incidents lenient --group=incidents --exclude-group perf --exclude-group race'
       # §2.8 / §20.1: checkout p95 < 300 ms with RLS on (CheckoutPerfTest, group checkout-perf).
       - name: checkout p95 budget (RLS on)
         if: matrix.part == 'core'
@@ -1554,14 +1631,172 @@ jobs:
         name: Gotenberg logs
         run: docker logs gotenberg 2>&1 | tail -100
 
+
+  # Phase 9a (PHASE-9A-CONTRACT §8.4, S353, S361): the monitoring stack's config is checked with the SAME pinned
+  # images docker-compose.yml runs (read from the file, so a version bump is tested by the PR that makes it):
+  # promtool (config, rules, rule unit tests), amtool (template rendered with sample env, with and without the
+  # webhook), loki -verify-config, alloy fmt, Grafana dashboard JSON, compose profile isolation and 127.0.0.1 binding,
+  # and the nginx listeners (metrics only on :8001, 404 on the public :8000, request id in the access log).
+  observability-config:
+    name: observability config (promtool, amtool, loki, alloy, compose, nginx)
+    needs: changes
+    if: needs.changes.outputs.observability == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pinned images from docker-compose.yml
+        id: images
+        run: |
+          img() { awk -v s="  $1:" '$0 == s { f = 1; next } f && /^    image:/ { print $2; exit }' docker-compose.yml; }
+          fail=0
+          for svc in prometheus alertmanager grafana loki alloy node-exporter postgres-exporter redis-exporter nginx; do
+            v=$(img "$svc")
+            [ -n "$v" ] || { echo "::error::no image for service ${svc}"; fail=1; continue; }
+            echo "${svc}: ${v}"
+            case "$svc" in nginx) ;; *)
+              case "$v" in *:latest*) echo "::error::${svc} image must be an exact tag: ${v}"; fail=1 ;; esac
+              case "$v" in *@sha256:*) ;; *) echo "::error::${svc} image must be pinned by digest: ${v}"; fail=1 ;; esac ;;
+            esac
+            echo "$(echo "$svc" | tr '-' '_')=${v}" >> "$GITHUB_OUTPUT"
+          done
+          exit $fail
+      - name: promtool check config + rules + rule unit tests
+        run: |
+          printf 'ci-metrics-token-0123456789abcdef0123' > "$RUNNER_TEMP/metrics_token"
+          P=infrastructure/observability/prometheus
+          run() { docker run --rm --entrypoint /bin/promtool \
+            -v "$PWD/$P:/etc/prometheus:ro" -v "$RUNNER_TEMP/metrics_token:/prometheus/metrics_token:ro" \
+            "${{ steps.images.outputs.prometheus }}" "$@"; }
+          run check config /etc/prometheus/prometheus.yml
+          run check rules /etc/prometheus/rules/storeplix.rules.yml
+          run test rules /etc/prometheus/tests/storeplix.rules.test.yml
+      - name: amtool check-config (rendered template, with and without webhook)
+        run: |
+          A=infrastructure/observability/alertmanager
+          render_check() { docker run --rm --entrypoint /bin/sh -v "$PWD/$A:/etc/alertmanager:ro" "$@" \
+            "${{ steps.images.outputs.alertmanager }}" -c \
+            '/bin/sh /etc/alertmanager/render.sh /etc/alertmanager/alertmanager.yml.tmpl /tmp/am.yml \
+              && /bin/amtool check-config /tmp/am.yml && grep -c "webhook_configs" /tmp/am.yml || true'; }
+          with=$(render_check -e ALERTMANAGER_SMTP_HOST=smtp.example.test -e ALERTMANAGER_SMTP_PORT=587 \
+            -e ALERTMANAGER_SMTP_USERNAME=alerts -e 'ALERTMANAGER_SMTP_PASSWORD=s3cr&t/x' \
+            -e ALERTMANAGER_SMTP_REQUIRE_TLS=true -e ALERTMANAGER_EMAIL_TO=oncall@example.test \
+            -e ALERTMANAGER_WEBHOOK_URL=https://hooks.example.test/alerts)
+          echo "$with"
+          echo "$with" | grep -q 'SUCCESS' || { echo "::error::amtool rejected the rendered config (webhook set)"; exit 1; }
+          echo "$with" | tail -1 | grep -qx '1' || { echo "::error::webhook receiver missing although ALERTMANAGER_WEBHOOK_URL is set"; exit 1; }
+          without=$(render_check)
+          echo "$without"
+          echo "$without" | grep -q 'SUCCESS' || { echo "::error::amtool rejected the rendered config (defaults)"; exit 1; }
+          echo "$without" | tail -1 | grep -qx '0' || { echo "::error::webhook receiver rendered although ALERTMANAGER_WEBHOOK_URL is empty"; exit 1; }
+      - name: loki -verify-config (retention 14 d)
+        run: |
+          L=infrastructure/observability/loki/loki.yml
+          docker run --rm -v "$PWD/$L:/etc/loki/loki.yml:ro" "${{ steps.images.outputs.loki }}" \
+            -config.file=/etc/loki/loki.yml -verify-config
+          grep -Eq '^  retention_period: 336h$' "$L" || { echo "::error::Loki retention must be 336h (P9A-14)"; exit 1; }
+          grep -Eq '^  retention_enabled: true$' "$L" || { echo "::error::Loki compactor retention must be enabled"; exit 1; }
+      - name: alloy fmt (config is formatted and parses)
+        run: |
+          F=infrastructure/observability/alloy/config.alloy
+          docker run --rm -v "$PWD/$F:/etc/alloy/config.alloy:ro" "${{ steps.images.outputs.alloy }}" \
+            fmt /etc/alloy/config.alloy > "$RUNNER_TEMP/config.alloy"
+          diff -u "$F" "$RUNNER_TEMP/config.alloy" || { echo "::error::run alloy fmt on ${F}"; exit 1; }
+      - name: Grafana dashboards and datasources
+        run: |
+          fail=0
+          for f in infrastructure/observability/grafana/dashboards/*.json; do
+            jq -e '.uid and .title and (.panels | length > 0)' "$f" >/dev/null || { echo "::error::${f}: invalid dashboard"; fail=1; }
+            bad=$(jq -r '[.. | objects | select(has("datasource")) | .datasource | objects | .uid] | unique | map(select(. != "prometheus" and . != "loki")) | join(",")' "$f")
+            [ -z "$bad" ] || { echo "::error::${f}: unknown datasource uid(s) ${bad}"; fail=1; }
+            echo "ok: $f ($(jq -r .title "$f"))"
+          done
+          [ "$(ls infrastructure/observability/grafana/dashboards/*.json | wc -l)" -ge 4 ] || { echo "::error::expected 4 dashboards (§8.1)"; fail=1; }
+          exit $fail
+      - name: compose profile isolation, 127.0.0.1 binding, retention (S361)
+        run: |
+          docker compose config -q
+          docker compose --profile observability config -q
+          docker compose config --format json > "$RUNNER_TEMP/default.json"
+          docker compose --profile observability config --format json > "$RUNNER_TEMP/obs.json"
+          python3 - "$RUNNER_TEMP/default.json" "$RUNNER_TEMP/obs.json" <<'PY'
+          import json, sys
+          default, obs = (json.load(open(p))["services"] for p in sys.argv[1:3])
+          stack = ["prometheus", "alertmanager", "grafana", "loki", "alloy", "node-exporter", "postgres-exporter", "redis-exporter"]
+          errors = []
+          for name in stack:
+              if name in default:
+                  errors.append(f"{name} starts without the observability profile")
+              svc = obs.get(name)
+              if svc is None:
+                  errors.append(f"{name} missing from the observability profile"); continue
+              if svc.get("profiles") != ["observability"]:
+                  errors.append(f"{name}: profiles must be exactly ['observability']")
+              for port in svc.get("ports", []):
+                  if port.get("host_ip") != "127.0.0.1":
+                      errors.append(f"{name}: port {port.get('published')} must bind 127.0.0.1")
+              if name.endswith("-exporter") and svc.get("ports"):
+                  errors.append(f"{name}: exporters publish no port")
+          if set(obs) - set(stack) != set(default):
+              errors.append("the profile changes the set of non-observability services")
+          for port in default["nginx"].get("ports", []):
+              if int(port["target"]) == 8001:
+                  errors.append("nginx publishes the internal metrics listener 8001")
+          env = obs["grafana"].get("environment", {})
+          if env.get("GF_AUTH_ANONYMOUS_ENABLED") != "false":
+              errors.append("grafana anonymous access must be off")
+          if env.get("GF_USERS_ALLOW_SIGN_UP") != "false":
+              errors.append("grafana sign-up must be off")
+          if "--storage.tsdb.retention.time=15d" not in (obs["prometheus"].get("command") or []):
+              errors.append("prometheus retention must be 15d (P9A-14)")
+          for e in errors:
+              print(f"::error::{e}")
+          print("checked", len(stack), "services;", "FAIL" if errors else "OK")
+          sys.exit(1 if errors else 0)
+          PY
+      - name: nginx listeners (metrics only on :8001, public 404, request id)
+        run: |
+          docker network create obs-ci
+          docker run -d --name nginx-ci --network obs-ci -p 127.0.0.1:18000:8000 -p 127.0.0.1:18001:8001 \
+            -v "$PWD/infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$PWD/infrastructure/nginx/conf.d:/etc/nginx/conf.d:ro" "${{ steps.images.outputs.nginx }}"
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:18001/ && break; sleep 1; done
+          docker exec nginx-ci nginx -t
+          fail=0
+          expect() { want=$1; shift; got=$(curl -s -o /dev/null -w '%{http_code}' "$@"); echo "${got} (want ${want}) $*"; [ "$got" = "$want" ] || fail=1; }
+          # Public API listener: the metrics path never reaches PHP, in any spelling.
+          expect 404 http://127.0.0.1:18000/api/v1/internal/metrics
+          expect 404 http://127.0.0.1:18000/api/v1/internal/metrics/
+          expect 404 http://127.0.0.1:18000/api/v1/internal/Metrics
+          expect 404 http://127.0.0.1:18000/index.php/api/v1/internal/metrics
+          expect 404 http://127.0.0.1:18000/index.php/api/v1/internal/domains/allowed
+          # Internal listener: only GET /api/v1/internal/metrics is routed to php-fpm (502 here: no api container).
+          expect 502 http://127.0.0.1:18001/api/v1/internal/metrics
+          expect 403 -X POST http://127.0.0.1:18001/api/v1/internal/metrics
+          expect 404 http://127.0.0.1:18001/api/v1/internal/metrics/
+          expect 404 http://127.0.0.1:18001/api/v1/internal/domains/allowed
+          expect 404 http://127.0.0.1:18001/api/v1/health
+          # Request id: a valid inbound id is kept in the access log, an invalid one is replaced (32 hex).
+          curl -s -o /dev/null -H 'X-Request-Id: ci-request-0001' http://127.0.0.1:18000/index.php/x
+          curl -s -o /dev/null -H 'X-Request-Id: bad"id' http://127.0.0.1:18000/index.php/y
+          sleep 1
+          docker logs nginx-ci 2>/dev/null | grep -q 'rid=ci-request-0001$' || { echo "::error::valid X-Request-Id not kept"; fail=1; }
+          docker logs nginx-ci 2>/dev/null | grep '/index.php/y' | grep -Eq 'rid=[0-9a-f]{32}$' || { echo "::error::invalid X-Request-Id not replaced"; fail=1; }
+          [ "$fail" = 0 ] || { docker logs nginx-ci 2>&1 | tail -40; exit 1; }
+      - if: always()
+        name: Clean up
+        run: |
+          docker rm -f nginx-ci >/dev/null 2>&1 || true
+          docker network rm obs-ci >/dev/null 2>&1 || true
+
   # Single required status for branch protection.
   ci-ok:
     if: always()
-    needs: [changes, api, api-postgres, api-perf, api-rls, api-documents, web, themes]
+    needs: [changes, api, api-postgres, api-perf, api-rls, api-documents, web, themes, observability-config]
     runs-on: ubuntu-latest
     steps:
       - name: Verify job results
         run: |
-          for r in "${{ needs.changes.result }}" "${{ needs.api.result }}" "${{ needs.api-postgres.result }}" "${{ needs.api-perf.result }}" "${{ needs.api-rls.result }}" "${{ needs.api-documents.result }}" "${{ needs.web.result }}" "${{ needs.themes.result }}"; do
+          for r in "${{ needs.changes.result }}" "${{ needs.api.result }}" "${{ needs.api-postgres.result }}" "${{ needs.api-perf.result }}" "${{ needs.api-rls.result }}" "${{ needs.api-documents.result }}" "${{ needs.web.result }}" "${{ needs.themes.result }}" "${{ needs.observability-config.result }}"; do
             case "$r" in success|skipped) ;; *) echo "job result: $r"; exit 1 ;; esac
           done

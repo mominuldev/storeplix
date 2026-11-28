@@ -1,0 +1,55 @@
+# Store Plix Alertmanager (PHASE-9A-CONTRACT §8.1, P9A-15, Q378). TEMPLATE: render.sh replaces ${VAR} from the
+# environment at container start and writes /tmp/alertmanager.yml (never into a volume: it holds the SMTP password).
+# The block between the webhook markers is dropped when ALERTMANAGER_WEBHOOK_URL is empty.
+#
+# Routing by severity:
+#   sev1, sev2 → `oncall`  (email + the generic webhook)
+#   sev3       → `email`   (email only; API p95 latency is not a page)
+# No PagerDuty / Slack in 9a (Q378). Runbook: docs/deployment/RUNBOOK.md §13.
+
+global:
+  smtp_smarthost: '${ALERTMANAGER_SMTP_HOST}:${ALERTMANAGER_SMTP_PORT}'
+  smtp_from: '${ALERTMANAGER_SMTP_FROM}'
+  smtp_auth_username: '${ALERTMANAGER_SMTP_USERNAME}'
+  smtp_auth_password: '${ALERTMANAGER_SMTP_PASSWORD}'
+  smtp_require_tls: ${ALERTMANAGER_SMTP_REQUIRE_TLS}
+  resolve_timeout: 5m
+
+route:
+  receiver: oncall
+  group_by: ['alertname', 'rule', 'component', 'job']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - receiver: oncall
+      matchers:
+        - severity=~"sev1|sev2"
+    - receiver: email
+      matchers:
+        - severity="sev3"
+
+# A dead scrape target hides the alerts that depend on it; do not also page for them.
+inhibit_rules:
+  - source_matchers:
+      - alertname="StoreplixScrapeDown"
+      - job="storeplix-api"
+    target_matchers:
+      - alertname=~"StoreplixApi5xxRate|StoreplixApiP95Latency|StoreplixQueueWait|StoreplixProviderDown"
+
+receivers:
+  - name: oncall
+    email_configs:
+      - to: '${ALERTMANAGER_EMAIL_TO}'
+        send_resolved: true
+    # webhook-begin
+    webhook_configs:
+      - url: '${ALERTMANAGER_WEBHOOK_URL}'
+        send_resolved: true
+        max_alerts: 20
+    # webhook-end
+
+  - name: email
+    email_configs:
+      - to: '${ALERTMANAGER_EMAIL_TO}'
+        send_resolved: true

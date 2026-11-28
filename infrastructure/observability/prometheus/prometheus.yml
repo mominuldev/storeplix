@@ -1,0 +1,68 @@
+# Store Plix Prometheus (PHASE-9A-CONTRACT §8.1, ADR 0031). Runs in the docker compose `observability` profile.
+#
+# Retention is a command-line flag (docker-compose.yml: --storage.tsdb.retention.time=15d, P9A-14).
+# The API bearer token is written to /prometheus/metrics_token from METRICS_TOKEN by the container entrypoint
+# (docker-compose.yml), so it never sits in this file. Empty METRICS_TOKEN → the API route answers 404 → the
+# `storeplix-api` target is down and StoreplixScrapeDown fires.
+#
+# Labels: never tenant, store, user, host or IP (P9A-12). The API's families come from fixed label sets only.
+
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+  external_labels:
+    stack: storeplix
+
+rule_files:
+  - /etc/prometheus/rules/*.rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']
+
+scrape_configs:
+  # Prometheus itself and Alertmanager.
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ['alertmanager:9093']
+
+  # The API's in-house metrics (§4.3) through the internal Nginx listener only (P9A-13, nginx conf.d/metrics.conf).
+  # Never through :8000 or :80 (those answer 404 for this path). The route is throttled at 60/min per IP: 15 s = 4/min.
+  - job_name: storeplix-api
+    scrape_interval: 15s
+    metrics_path: /api/v1/internal/metrics
+    scheme: http
+    authorization:
+      type: Bearer
+      credentials_file: /prometheus/metrics_token
+    static_configs:
+      - targets: ['nginx:8001']
+
+  # Host metrics. `node-db` is the host that runs PostgreSQL (db_cpu, Q391). Locally that is the Docker host; in
+  # production point it at the node-exporter on the DB VM, or leave it out on managed Postgres (db_cpu → no data).
+  - job_name: node-db
+    static_configs:
+      - targets: ['node-exporter:9100']
+
+  - job_name: postgres
+    static_configs:
+      - targets: ['postgres-exporter:9187']
+
+  - job_name: redis
+    static_configs:
+      - targets: ['redis-exporter:9121']
+
+  # The log pipeline (so a dead shipper or Loki shows up as StoreplixScrapeDown).
+  - job_name: loki
+    static_configs:
+      - targets: ['loki:3100']
+
+  - job_name: alloy
+    static_configs:
+      - targets: ['alloy:12345']

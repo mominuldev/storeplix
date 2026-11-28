@@ -1,0 +1,299 @@
+# promtool test rules infrastructure/observability/prometheus/tests/storeplix.rules.test.yml
+# Each §6.1 rule: one case that fires at the threshold edge and one that must not (CI job observability-config).
+rule_files:
+  - ../rules/storeplix.rules.yml
+
+evaluation_interval: 30s
+
+tests:
+  # --- api_5xx_rate: 100 requests / 30 s (1 000 per 5 min), 5 % 5xx → fires (> 1 %, >= 100 requests).
+  - interval: 30s
+    input_series:
+      - series: 'storeplix_http_requests_total{route="storefront.products.index",method="GET",status_class="2xx"}'
+        values: '0+95x40'
+      - series: 'storeplix_http_requests_total{route="storefront.products.index",method="GET",status_class="5xx"}'
+        values: '0+5x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: StoreplixApi5xxRate
+        exp_alerts:
+          - exp_labels:
+              severity: sev1
+              rule: api_5xx_rate
+              component: api
+            exp_annotations:
+              summary: API 5xx rate above 1 % of requests over 5 min
+              runbook: docs/deployment/RUNBOOK.md#134-alerts (api_5xx_rate)
+
+  # --- api_5xx_rate: 0.5 % 5xx → quiet.
+  - interval: 30s
+    input_series:
+      - series: 'storeplix_http_requests_total{route="storefront.products.index",method="GET",status_class="2xx"}'
+        values: '0+199x40'
+      - series: 'storeplix_http_requests_total{route="storefront.products.index",method="GET",status_class="5xx"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: StoreplixApi5xxRate
+        exp_alerts: []
+
+  # --- api_5xx_rate: 50 % 5xx but only ~20 requests in 5 min (< 100) → quiet.
+  - interval: 30s
+    input_series:
+      - series: 'storeplix_http_requests_total{route="storefront.products.index",method="GET",status_class="2xx"}'
+        values: '0+1x40'
+      - series: 'storeplix_http_requests_total{route="storefront.products.index",method="GET",status_class="5xx"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: StoreplixApi5xxRate
+        exp_alerts: []
+
+  # --- api_p95_latency: every request between 0.5 s and 1 s → p95 ≈ 0.975 s > 0.5 s, 2 000 requests / 10 min → fires.
+  - interval: 30s
+    input_series:
+      - series: 'storeplix_http_request_duration_seconds_bucket{route="orders.index",le="0.25"}'
+        values: '0+0x40'
+      - series: 'storeplix_http_request_duration_seconds_bucket{route="orders.index",le="0.5"}'
+        values: '0+0x40'
+      - series: 'storeplix_http_request_duration_seconds_bucket{route="orders.index",le="1"}'
+        values: '0+100x40'
+      - series: 'storeplix_http_request_duration_seconds_bucket{route="orders.index",le="+Inf"}'
+        values: '0+100x40'
+      - series: 'storeplix_http_requests_total{route="orders.index",method="GET",status_class="2xx"}'
+        values: '0+100x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: StoreplixApiP95Latency
+        exp_alerts:
+          - exp_labels:
+              severity: sev3
+              rule: api_p95_latency
+              component: api
+            exp_annotations:
+              summary: API p95 latency above 500 ms over 10 min
+              runbook: docs/deployment/RUNBOOK.md#134-alerts (api_p95_latency)
+
+  # --- api_p95_latency: every request under 0.25 s → quiet.
+  - interval: 30s
+    input_series:
+      - series: 'storeplix_http_request_duration_seconds_bucket{route="orders.index",le="0.25"}'
+        values: '0+100x40'
+      - series: 'storeplix_http_request_duration_seconds_bucket{route="orders.index",le="0.5"}'
+        values: '0+100x40'
+      - series: 'storeplix_http_request_duration_seconds_bucket{route="orders.index",le="1"}'
+        values: '0+100x40'
+      - series: 'storeplix_http_request_duration_seconds_bucket{route="orders.index",le="+Inf"}'
+        values: '0+100x40'
+      - series: 'storeplix_http_requests_total{route="orders.index",method="GET",status_class="2xx"}'
+        values: '0+100x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: StoreplixApiP95Latency
+        exp_alerts: []
+
+  # --- api_p95_latency: slow but only ~20 requests in 10 min (< 100) → quiet.
+  - interval: 30s
+    input_series:
+      - series: 'storeplix_http_request_duration_seconds_bucket{route="orders.index",le="1"}'
+        values: '0+1x40'
+      - series: 'storeplix_http_request_duration_seconds_bucket{route="orders.index",le="+Inf"}'
+        values: '0+1x40'
+      - series: 'storeplix_http_requests_total{route="orders.index",method="GET",status_class="2xx"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: StoreplixApiP95Latency
+        exp_alerts: []
+
+  # --- queue_wait: sms waits 301 s (fires), default waits exactly 300 s (quiet; the rule is strictly greater).
+  - interval: 30s
+    input_series:
+      - series: 'storeplix_queue_oldest_job_age_seconds{queue="sms"}'
+        values: '301x10'
+      - series: 'storeplix_queue_oldest_job_age_seconds{queue="default"}'
+        values: '300x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: StoreplixQueueWait
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              rule: queue_wait
+              queue: sms
+              component: 'queue:sms'
+            exp_annotations:
+              summary: Oldest ready job on queue sms has waited more than 300 s
+              runbook: docs/deployment/RUNBOOK.md#134-alerts (queue_wait)
+
+  # --- db_cpu: idle 0.1 s/s → 90 % busy (fires); a second host idle 0.5 s/s → 50 % (quiet).
+  - interval: 30s
+    input_series:
+      - series: 'node_cpu_seconds_total{job="node-db",instance="db-1:9100",cpu="0",mode="idle"}'
+        values: '0+3x40'
+      - series: 'node_cpu_seconds_total{job="node-db",instance="db-2:9100",cpu="0",mode="idle"}'
+        values: '0+15x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: StoreplixDbCpu
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              rule: db_cpu
+              component: postgres
+              instance: 'db-1:9100'
+            exp_annotations:
+              summary: Database host CPU above 80 % averaged over 10 min
+              runbook: docs/deployment/RUNBOOK.md#134-alerts (db_cpu)
+
+  # --- redis_memory from the API gauge: 0.9 → fires.
+  - interval: 30s
+    input_series:
+      - series: 'storeplix_redis_memory_used_ratio'
+        values: '0.9x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StoreplixRedisMemory
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              rule: redis_memory
+              component: redis
+            exp_annotations:
+              summary: Redis memory use above 85 %
+              runbook: docs/deployment/RUNBOOK.md#134-alerts (redis_memory)
+
+  # --- redis_memory from redis_exporter with maxmemory set: 900 / 1000 → fires.
+  - interval: 30s
+    input_series:
+      - series: 'redis_memory_used_bytes{job="redis",instance="redis-exporter:9121"}'
+        values: '900x10'
+      - series: 'redis_memory_max_bytes{job="redis",instance="redis-exporter:9121"}'
+        values: '1000x10'
+      - series: 'redis_total_system_memory_bytes{job="redis",instance="redis-exporter:9121"}'
+        values: '100000x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StoreplixRedisMemory
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              rule: redis_memory
+              component: redis
+            exp_annotations:
+              summary: Redis memory use above 85 %
+              runbook: docs/deployment/RUNBOOK.md#134-alerts (redis_memory)
+
+  # --- redis_memory from redis_exporter without maxmemory: 860 / 1000 system memory → fires.
+  - interval: 30s
+    input_series:
+      - series: 'redis_memory_used_bytes{job="redis",instance="redis-exporter:9121"}'
+        values: '860x10'
+      - series: 'redis_memory_max_bytes{job="redis",instance="redis-exporter:9121"}'
+        values: '0x10'
+      - series: 'redis_total_system_memory_bytes{job="redis",instance="redis-exporter:9121"}'
+        values: '1000x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StoreplixRedisMemory
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              rule: redis_memory
+              component: redis
+            exp_annotations:
+              summary: Redis memory use above 85 %
+              runbook: docs/deployment/RUNBOOK.md#134-alerts (redis_memory)
+
+  # --- redis_memory: gauge 0.85 (not above) and exporter 800 / 1000 → quiet.
+  - interval: 30s
+    input_series:
+      - series: 'storeplix_redis_memory_used_ratio'
+        values: '0.85x10'
+      - series: 'redis_memory_used_bytes{job="redis",instance="redis-exporter:9121"}'
+        values: '800x10'
+      - series: 'redis_memory_max_bytes{job="redis",instance="redis-exporter:9121"}'
+        values: '1000x10'
+      - series: 'redis_total_system_memory_bytes{job="redis",instance="redis-exporter:9121"}'
+        values: '100000x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StoreplixRedisMemory
+        exp_alerts: []
+
+  # --- scheduler_heartbeat: last beat at t=0. Quiet at 3 min (180 s, not above), fires at 4 min (240 s).
+  - interval: 30s
+    input_series:
+      - series: 'storeplix_scheduler_heartbeat_timestamp_seconds'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: StoreplixSchedulerHeartbeat
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: StoreplixSchedulerHeartbeat
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              rule: scheduler_heartbeat
+              component: scheduler
+            exp_annotations:
+              summary: Scheduler heartbeat missing for more than 180 s
+              runbook: docs/deployment/RUNBOOK.md#134-alerts (scheduler_heartbeat)
+
+  # --- scheduler_heartbeat: beating every 30 s → quiet.
+  - interval: 30s
+    input_series:
+      - series: 'storeplix_scheduler_heartbeat_timestamp_seconds'
+        values: '0+30x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: StoreplixSchedulerHeartbeat
+        exp_alerts: []
+
+  # --- provider_down: pathao down (fires), bkash operational (quiet), internal components never match.
+  - interval: 30s
+    input_series:
+      - series: 'storeplix_component_status{component="pathao",kind="provider",status="down"}'
+        values: '1x10'
+      - series: 'storeplix_component_status{component="pathao",kind="provider",status="operational"}'
+        values: '0x10'
+      - series: 'storeplix_component_status{component="bkash",kind="provider",status="down"}'
+        values: '0x10'
+      - series: 'storeplix_component_status{component="bkash",kind="provider",status="operational"}'
+        values: '1x10'
+      - series: 'storeplix_component_status{component="redis",kind="internal",status="down"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StoreplixProviderDown
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              rule: provider_down
+              component: pathao
+            exp_annotations:
+              summary: Provider pathao is down
+              runbook: docs/deployment/RUNBOOK.md#134-alerts (provider_down)
+
+  # --- StoreplixScrapeDown: pending for the first 2 min, then firing.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="storeplix-api",instance="nginx:8001"}'
+        values: '0x10'
+      - series: 'up{job="redis",instance="redis-exporter:9121"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StoreplixScrapeDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: StoreplixScrapeDown
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              job: storeplix-api
+              instance: 'nginx:8001'
+            exp_annotations:
+              summary: Prometheus cannot scrape storeplix-api (nginx:8001)
+              runbook: docs/deployment/RUNBOOK.md#134-alerts (StoreplixScrapeDown)
