@@ -8,6 +8,7 @@ import { parseTrackingConfig } from './tracking-config';
 import { serverEnv } from './env';
 import { buildConfigRequest, buildPageIndexRequest, buildPageRequest, type StorefrontRequestInit } from './config-request';
 import { buildCommerceRequest } from './commerce-request';
+import { apiFetch } from './api-call';
 import { normalizeHost } from './host';
 import { previewClientIp } from './preview-client-ip';
 import { parseRedirectHost } from './primary-host';
@@ -125,9 +126,9 @@ function requireApiKey(): string {
   return apiKey;
 }
 
-async function send(url: string, init: StorefrontRequestInit): Promise<Response> {
+async function send(url: string, init: StorefrontRequestInit, host: string): Promise<Response> {
   try {
-    return await fetch(url, init);
+    return await apiFetch(url, init, { host });
   } catch (err) {
     throw new StorefrontApiError(`Storefront API unreachable: ${(err as Error).message}`);
   }
@@ -140,7 +141,7 @@ async function fetchStorefrontConfig(host: string, previewToken: string | null):
     revalidateSeconds: serverEnv.configRevalidateSeconds,
   }, await previewClientIp(previewToken));
 
-  const res = await send(url, init);
+  const res = await send(url, init, host);
   if (res.status === 404) return { status: 'not_found' };
   if (!res.ok) throw new StorefrontApiError(`Storefront API responded ${res.status}`, res.status);
 
@@ -193,7 +194,7 @@ export const getStorefrontConfig = cache(fetchStorefrontConfig);
 async function fetchStorefrontPage(host: string, slug: string, previewToken: string | null): Promise<SafeStorefrontPage | null> {
   if (!isPageSlug(slug)) return null;
   const { url, init } = buildPageRequest(host, slug, previewToken, { apiUrl: serverEnv.apiUrl, apiKey: requireApiKey() }, await previewClientIp(previewToken));
-  const res = await send(url, init);
+  const res = await send(url, init, host);
   if (res.status === 404) return null;
   if (!res.ok) throw new StorefrontApiError(`Storefront API responded ${res.status}`, res.status);
   const body: unknown = await res.json().catch(() => null);
@@ -211,7 +212,7 @@ export const getStorefrontPage = cache(fetchStorefrontPage);
 export async function getStorefrontPageIndex(host: string): Promise<Array<{ slug: string; updated_at: string | null }>> {
   try {
     const { url, init } = buildPageIndexRequest(host, { apiUrl: serverEnv.apiUrl, apiKey: requireApiKey() });
-    const res = await send(url, init);
+    const res = await send(url, init, host);
     if (!res.ok) return [];
     const body: unknown = await res.json().catch(() => null);
     return parsePageIndex(isObject(body) ? (body as { data?: unknown }).data : null);
@@ -242,7 +243,7 @@ async function unsubscribeCall(host: string, code: string, clientIp: string | nu
   const { url, init } = buildCommerceRequest(`/storefront/unsubscribe/${code}`, host, { cache: { kind: 'no-store' }, method: body ? 'POST' : 'GET', body, clientIp }, { apiUrl: serverEnv.apiUrl, apiKey: requireApiKey() });
   let res: Response;
   try {
-    res = await fetch(url, init);
+    res = await apiFetch(url, init, { host });
   } catch (err) {
     // Never log the code: path prefix and message only.
     console.error(`[storefront] unsubscribe ${body ? 'POST' : 'GET'} failed: ${(err as Error).message}`);

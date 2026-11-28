@@ -14,6 +14,10 @@ import { STOREFRONT_PATH_HEADER, redirectablePath } from './lib/primary-host';
 import { isHostSuspended, needsSuspensionCheck } from './lib/suspension';
 import { UNAVAILABLE_HEADERS, UNAVAILABLE_STATUS, unavailableHtml } from './lib/unavailable';
 import { TEST_MODE_COOKIE, TEST_MODE_MAX_AGE, TEST_MODE_PARAM, sanitizeTestToken } from './lib/tracking-context';
+import { REQUEST_ID_HEADER, REQUEST_ID_HEADER_KEY, requestIdFrom } from './lib/request-id';
+
+/** PHASE-9A §4.4: liveness, answered without host resolution, suspension lookup or any API call. */
+export const HEALTH_PATH = '/api/health';
 
 /**
  * Tenant resolution edge: normalize the request host, reject malformed hosts with 400, and hand
@@ -35,13 +39,30 @@ import { TEST_MODE_COOKIE, TEST_MODE_MAX_AGE, TEST_MODE_PARAM, sanitizeTestToken
  * Suspended shops (PHASE-8-1-CONTRACT P8-12, §7.3): every page GET/HEAD of a suspended shop's host (platform or
  * custom) is answered here with the bare "temporarily unavailable" page, HTTP 503, `Retry-After: 86400`,
  * `Cache-Control: no-store`, `noindex`. Only the proxy can set that status; see lib/suspension.ts.
+ *
+ * Request id (PHASE-9A P9A-4): a valid inbound `X-Request-Id` is kept, anything else replaced by a fresh ULID; the id
+ * goes to server components as a request header (client-supplied values are always overwritten by the checked one)
+ * and back on every response this proxy produces (pages, 400, redirects, 503).
  */
 export async function proxy(request: NextRequest): Promise<NextResponse> {
+  const requestId = requestIdFrom(request.headers);
+  if (request.nextUrl.pathname === HEALTH_PATH) return healthPassThrough(request, requestId);
   const host = resolveRequestHost(request.headers, { trustedProxy: isTrustedProxy() });
   if (host && needsSuspensionCheck(request.method, request.nextUrl.pathname) && (await isHostSuspended(host))) {
-    return unavailableProxyResponse(request.method);
+    const res = unavailableProxyResponse(request.method);
+    res.headers.set(REQUEST_ID_HEADER, requestId);
+    return res;
   }
-  return routeRequest(request);
+  return routeRequest(request, requestId);
+}
+
+/** `/api/health`: no tenant handling at all, only the request id (exported for tests). */
+export function healthPassThrough(request: NextRequest, requestId: string = requestIdFrom(request.headers)): NextResponse {
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set(REQUEST_ID_HEADER_KEY, requestId);
+  const res = NextResponse.next({ request: { headers: requestHeaders } });
+  res.headers.set(REQUEST_ID_HEADER, requestId);
+  return res;
 }
 
 /** The 503 "temporarily unavailable" answer for a suspended shop (exported for tests). */
@@ -52,7 +73,13 @@ export function unavailableProxyResponse(method: string): NextResponse {
 }
 
 /** Everything the proxy does for a shop that is not suspended (synchronous; exported for tests). */
-export function routeRequest(request: NextRequest): NextResponse {
+export function routeRequest(request: NextRequest, requestId: string = requestIdFrom(request.headers)): NextResponse {
+  const res = routeShopRequest(request, requestId);
+  res.headers.set(REQUEST_ID_HEADER, requestId);
+  return res;
+}
+
+function routeShopRequest(request: NextRequest, requestId: string): NextResponse {
   const host = resolveRequestHost(request.headers, { trustedProxy: isTrustedProxy() });
   if (!host) {
     return new NextResponse('Bad Request: invalid host', {
@@ -70,6 +97,7 @@ export function routeRequest(request: NextRequest): NextResponse {
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set(STOREFRONT_HOST_HEADER, host);
+  requestHeaders.set(REQUEST_ID_HEADER_KEY, requestId);
   const path = redirectablePath(request.method, request.nextUrl.pathname, request.nextUrl.search);
   if (path !== null) requestHeaders.set(STOREFRONT_PATH_HEADER, path);
   else requestHeaders.delete(STOREFRONT_PATH_HEADER);

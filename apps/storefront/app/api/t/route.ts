@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { apiFetch } from '@/lib/api-call';
 import { buildCommerceRequest } from '@/lib/commerce-request';
 import { serverEnv } from '@/lib/env';
 import { normalizeHost } from '@/lib/host';
@@ -53,7 +54,7 @@ export async function POST(req: NextRequest) {
       { method: 'POST', body: { events, context }, cache: { kind: 'no-store' }, clientIp: ctx.clientIp },
       { apiUrl: serverEnv.apiUrl, apiKey },
     );
-    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(5000) });
+    const res = await apiFetch(url, { ...init, signal: AbortSignal.timeout(5000) }, { host: ctx.host });
     if (!res.ok && res.status !== 404 && res.status !== 429) console.warn(`[storefront] tracking beacon: API answered ${res.status}`);
   } catch (err) {
     console.warn(`[storefront] tracking beacon failed: ${(err as Error).name}`);

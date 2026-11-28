@@ -2,6 +2,7 @@ import 'server-only';
 import { cache } from 'react';
 import type { StorefrontMedia, StorefrontProductCard } from '@storeplix/types';
 import { buildProductFeedRequest, type ProductFeedQuery } from './config-request';
+import { apiFetch } from './api-call';
 import { serverEnv } from './env';
 import { getPreviewToken } from './preview';
 import { previewClientIp } from './preview-client-ip';
@@ -118,7 +119,7 @@ export async function loadProductFeed(host: string, query: ProductFeedQuery, pre
     const apiKey = serverEnv.apiKey;
     if (!apiKey) throw new Error('STOREFRONT_API_KEY is not configured');
     const { url, init } = buildProductFeedRequest(host, query, previewToken, { apiUrl: serverEnv.apiUrl, apiKey }, await previewClientIp(previewToken));
-    const res = await fetch(url, init);
+    const res = await apiFetch(url, init, { host });
     if (!res.ok) {
       console.error(`[storefront] product feed responded ${res.status} for ${where}; using placeholders`);
       return EMPTY_FEED;

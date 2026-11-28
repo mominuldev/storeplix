@@ -7,6 +7,7 @@ import type {
   StorefrontOrder,
   StorefrontOrderMessagesAccess,
 } from '@storeplix/types';
+import { apiFetch } from './api-call';
 import { serverEnv } from './env';
 import { parseApiError, parseStorefrontOrder, parseTracking } from './commerce-schemas';
 import {
@@ -82,7 +83,7 @@ async function rawFetch(call: InboxCall, path: string, opts: RawOpts = {}): Prom
   const init: RequestInit = { method: opts.method ?? 'GET', headers: inboxHeaders(call, apiKey, opts), cache: 'no-store', redirect: 'manual' };
   if (opts.body) init.body = opts.body instanceof FormData ? opts.body : JSON.stringify(opts.body);
   try {
-    return await fetch(`${serverEnv.apiUrl}/api/v1${path}`, init);
+    return await apiFetch(`${serverEnv.apiUrl}/api/v1${path}`, init, { host: call.host });
   } catch (err) {
     console.error(`[storefront] inbox ${opts.method ?? 'GET'} ${path.split('?')[0]} failed: ${(err as Error).message}`);
     return null;

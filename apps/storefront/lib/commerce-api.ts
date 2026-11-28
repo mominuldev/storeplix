@@ -47,6 +47,7 @@ import {
   type ProductPage,
 } from './commerce-schemas';
 import { commerceMockFetch, commerceMockEnabled } from './commerce-mock';
+import { apiFetch } from './api-call';
 import { parseCheckoutOtp, type CheckoutOtp } from './checkout-guard';
 import type { StorefrontTracking } from './tracking';
 
@@ -70,7 +71,7 @@ async function rawCall(host: string, path: string, call: CommerceCall): Promise<
   }
   const { url, init } = buildCommerceRequest(path, host, call, { apiUrl: serverEnv.apiUrl, apiKey });
   try {
-    const res = commerceMockEnabled() ? await commerceMockFetch(url, init) : await fetch(url, init);
+    const res = await apiFetch(url, init, { host, fetchImpl: commerceMockEnabled() ? commerceMockFetch : undefined });
     const body: unknown = res.status === 204 ? null : await res.json().catch(() => null);
     return { status: res.status, body, headers: res.headers };
   } catch (err) {

@@ -10,6 +10,12 @@ interface ImportMetaEnv {
   readonly VITE_SUPPORT_URL?: string;
   /** Phase 8.4 (Q134): public API reference; the docs links are hidden when unset. */
   readonly VITE_DEVELOPER_DOCS_URL?: string;
+  /** Phase 9a (§3.4): Sentry-compatible DSN; empty = Sentry off and its chunk never loaded. */
+  readonly VITE_SENTRY_DSN?: string;
+  /** Phase 9a: Sentry environment (default: the Vite mode). */
+  readonly VITE_SENTRY_ENVIRONMENT?: string;
+  /** Phase 9a: release = git SHA of the build. */
+  readonly VITE_APP_RELEASE?: string;
 }
 interface ImportMeta {
   readonly env: ImportMetaEnv;
