@@ -912,6 +912,7 @@ jobs:
             test_parallel_adjustments_never_go_negative \
             test_plan_limit_race \
             test_concurrent_edit_and_checkout_on_the_last_unit_do_not_oversell \
+            test_two_evaluators_at_once_open_one_incident \
             test_concurrent_ipn_and_return_apply_the_payment_once \
             test_concurrent_bookings_create_one_shipment \
             test_concurrent_receipts_never_exceed_ordered \
@@ -1319,6 +1320,7 @@ jobs:
             test_parallel_adjustments_never_go_negative \
             test_plan_limit_race \
             test_concurrent_edit_and_checkout_on_the_last_unit_do_not_oversell \
+            test_two_evaluators_at_once_open_one_incident \
             test_concurrent_ipn_and_return_apply_the_payment_once \
             test_concurrent_bookings_create_one_shipment \
             test_concurrent_receipts_never_exceed_ordered \
