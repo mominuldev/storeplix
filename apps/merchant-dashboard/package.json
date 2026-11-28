@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@hookform/resolvers": "7.0.7",
+    "@sentry/react": "^11.20.0",
     "@storeplix/api-client": "workspace:*",
     "@storeplix/themes": "workspace:*",
     "@storeplix/types": "workspace:*",
