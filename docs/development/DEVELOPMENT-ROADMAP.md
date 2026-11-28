@@ -324,7 +324,7 @@ Incidents list and detail, status line, nav badge, dashboard card (un-hides Q106
 per-merchant impact, retry actions, maintenance, PagerDuty/Slack, tracing (Q387, Q392).
 | # | Task | Owner | AC |
 |---|---|---|---|
-| 9.1 | Observability: centralized logs, Sentry, metrics dashboards, alerts | QA | Alert on 5xx rate, queue wait, DB CPU |
+| 9.1 | Observability: centralized logs, Sentry, metrics dashboards, alerts — ✅ Phase 9a merged to main 2026-11-29 (INFRA/API/WEB/SF/ADMIN; openapi 1.28.0); QA gate PASS (24/24 Playwright, docs/reviews/phase-9a-qa.md); open: Q388–Q391 defaults in effect, Postgres/RLS/race, Sentry DSN and Prometheus forced-fire checks not run locally | QA | Alert on 5xx rate, queue wait, DB CPU |
 | 9.2 | Backups PITR + restore drill | QA | Documented restore < 1 h |
 | 9.3 | Load test (k6): 200 rps storefront, 50 checkouts/min | QA | p95 < 500 ms API, no errors |
 | 9.4 | Security: external pentest, dependency audit, CSP hardening | QA/ARCH | No high findings open |
