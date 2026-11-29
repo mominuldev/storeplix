@@ -20,6 +20,7 @@ import { PageHeader } from '../layout/PageHeader';
 import { api } from '../lib/api';
 import { useCan } from '../lib/permissions';
 import { useToast } from '../lib/toast';
+import { BackupsCard } from './BackupsCard';
 import { ComponentCard, IncidentStatusBadge } from './components';
 import {
   GROUP_SUBTITLES,
@@ -113,11 +114,19 @@ function ComponentGroup({ group, range }: { group: HealthComponentGroupBlock; ra
   if (group.components.length === 0) return null;
   return (
     <section aria-label={group.name} className="flex flex-col gap-3">
-      <SectionTitle title={group.name} subtitle={GROUP_SUBTITLES[group.key](group.components.length)} />
+      <SectionTitle
+        title={group.name}
+        subtitle={
+          // PHASE-9B §10 (2157:11287): the platform line names backups when the card is shown.
+          group.key === 'platform' && group.components.some((c) => c.key === 'backups')
+            ? `${group.components.length} services · app, data, storage and backups`
+            : GROUP_SUBTITLES[group.key](group.components.length)
+        }
+      />
       <div className={cn('grid gap-4 sm:grid-cols-2', group.key === 'platform' ? 'xl:grid-cols-4' : 'xl:grid-cols-3')}>
-        {group.components.map((c) => (
-          <ComponentCard key={c.key} component={c} range={range} />
-        ))}
+        {group.components.map((c) =>
+          c.key === 'backups' ? <BackupsCard key={c.key} component={c} /> : <ComponentCard key={c.key} component={c} range={range} />,
+        )}
       </div>
     </section>
   );

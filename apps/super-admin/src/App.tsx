@@ -39,6 +39,8 @@ function NotFound() {
 const IntegrationHealthPage = lazy(() => import('./health/IntegrationHealthPage').then((m) => ({ default: m.IntegrationHealthPage })));
 const IncidentsPage = lazy(() => import('./health/IncidentsPage').then((m) => ({ default: m.IncidentsPage })));
 const IncidentDetailPage = lazy(() => import('./health/IncidentDetailPage').then((m) => ({ default: m.IncidentDetailPage })));
+// PHASE-9B §10: read-only backups page (lazy chunk under src/health/backups/**).
+const BackupsPage = lazy(() => import('./health/backups/BackupsPage').then((m) => ({ default: m.BackupsPage })));
 
 /** Route gate: without the permission the page says so instead of rendering (the API answers 403 anyway). */
 function RequirePermission({ permission, title }: { permission: PlatformPermission; title: string }) {
@@ -88,6 +90,7 @@ export function AppRoutes() {
             <Route path="/integration-health" element={<IntegrationHealthPage />} />
             <Route path="/integration-health/incidents" element={<IncidentsPage />} />
             <Route path="/integration-health/incidents/:id" element={<IncidentDetailPage />} />
+            <Route path="/integration-health/backups" element={<BackupsPage />} />
           </Route>
           <Route path="/impersonations" element={<ImpersonationsPage />} />
           <Route path="/team" element={<TeamPage />} />
