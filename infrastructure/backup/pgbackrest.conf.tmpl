@@ -1,0 +1,35 @@
+# Store Plix — pgBackRest configuration template (PHASE-9B-CONTRACT §3.1, P9B-2, P9B-5, P9B-6).
+# Rendered to /etc/pgbackrest/pgbackrest.conf by render-pgbackrest-conf.sh at container start (or by hand on a VM).
+# ${VAR} is replaced from the environment; a line whose variables are all empty is dropped.
+# NO SECRET IN THIS FILE: pgBackRest reads PGBACKREST_REPO1_S3_KEY, PGBACKREST_REPO1_S3_KEY_SECRET and
+# PGBACKREST_REPO1_CIPHER_PASS from the environment natively (/etc/storeplix/backup.env, 0600, on a VM).
+
+[global]
+repo1-type=s3
+repo1-path=/storeplix
+repo1-s3-bucket=${PGBACKREST_REPO1_S3_BUCKET}
+repo1-s3-endpoint=${PGBACKREST_REPO1_S3_ENDPOINT}
+repo1-s3-region=${PGBACKREST_REPO1_S3_REGION}
+# path for MinIO / SeaweedFS-like servers, host for AWS-style virtual-hosted buckets
+repo1-s3-uri-style=${PGBACKREST_REPO1_S3_URI_STYLE}
+repo1-storage-ca-file=${PGBACKREST_REPO1_STORAGE_CA_FILE}
+repo1-cipher-type=aes-256-cbc
+# P9B-5: keep the full backups needed to reach 14 days back (14-21 days on disk); WAL expires with them.
+repo1-retention-full-type=time
+repo1-retention-full=14
+repo1-retention-diff=14
+
+start-fast=y
+archive-async=y
+spool-path=/var/spool/pgbackrest
+process-max=2
+compress-type=zst
+log-level-console=info
+log-level-file=detail
+log-path=/var/log/pgbackrest
+
+[${PGBACKREST_STANZA}]
+pg1-path=${PGDATA}
+pg1-port=5432
+pg1-socket-path=/var/run/postgresql
+pg1-user=${PGBACKREST_PG1_USER}

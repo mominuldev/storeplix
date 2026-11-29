@@ -1,0 +1,12 @@
+# Store Plix Phase 9b (PHASE-9B-CONTRACT §3.2, P9B-4). Enable: systemctl enable --now storeplix-backup-status.timer
+[Unit]
+Description=Store Plix backup status report (schedule)
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+RandomizedDelaySec=30s
+Unit=storeplix-backup-status.service
+
+[Install]
+WantedBy=timers.target

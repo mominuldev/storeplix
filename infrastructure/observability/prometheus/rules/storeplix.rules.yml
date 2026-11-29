@@ -13,9 +13,13 @@
 #   redis_memory         > 85 % (0.85)                                      sev2
 #   scheduler_heartbeat  heartbeat missing > 180 s                          sev2
 #   provider_down        provider component status down                     sev2
+#   backup_stale         newest successful full/differential > 26 h (93600 s)   sev2   (Phase 9b, PHASE-9B §6.3)
+#   wal_archive_stale    WAL last archived > 10 min (600 s) ago, or failing/off sev2
+#   restore_drill_overdue newest passed restore drill > 35 d (3024000 s)     sev3
+#   (StoreplixBackupReportMissing: Prometheus only, no in-app twin, sev3: no backup host report for 1 h)
 #
 # Unit tests: infrastructure/observability/prometheus/tests/storeplix.rules.test.yml (`promtool test rules`, CI job
-# observability-config). Runbook: docs/deployment/RUNBOOK.md §13.4.
+# observability-config). Runbooks: docs/deployment/ALERTS.md (one anchored playbook per alert).
 
 groups:
   - name: storeplix-api
@@ -35,7 +39,7 @@ groups:
           component: api
         annotations:
           summary: API 5xx rate above 1 % of requests over 5 min
-          runbook: docs/deployment/RUNBOOK.md#134-alerts (api_5xx_rate)
+          runbook: docs/deployment/ALERTS.md#api_5xx_rate
 
       - alert: StoreplixApiP95Latency
         expr: |
@@ -48,7 +52,7 @@ groups:
           component: api
         annotations:
           summary: API p95 latency above 500 ms over 10 min
-          runbook: docs/deployment/RUNBOOK.md#134-alerts (api_p95_latency)
+          runbook: docs/deployment/ALERTS.md#api_p95_latency
 
   - name: storeplix-queues
     rules:
@@ -63,7 +67,7 @@ groups:
           rule: queue_wait
         annotations:
           summary: 'Oldest ready job on queue {{ $labels.queue }} has waited more than 300 s'
-          runbook: docs/deployment/RUNBOOK.md#134-alerts (queue_wait)
+          runbook: docs/deployment/ALERTS.md#queue_wait
 
   - name: storeplix-infra
     rules:
@@ -78,7 +82,7 @@ groups:
           component: postgres
         annotations:
           summary: Database host CPU above 80 % averaged over 10 min
-          runbook: docs/deployment/RUNBOOK.md#134-alerts (db_cpu)
+          runbook: docs/deployment/ALERTS.md#db_cpu
 
       # used / maxmemory, else used / total system memory (same rule as the in-app INFO memory check). Either the API's
       # own gauge or redis_exporter is enough.
@@ -98,7 +102,7 @@ groups:
           component: redis
         annotations:
           summary: Redis memory use above 85 %
-          runbook: docs/deployment/RUNBOOK.md#134-alerts (redis_memory)
+          runbook: docs/deployment/ALERTS.md#redis_memory
 
       - alert: StoreplixSchedulerHeartbeat
         expr: |
@@ -109,7 +113,7 @@ groups:
           component: scheduler
         annotations:
           summary: Scheduler heartbeat missing for more than 180 s
-          runbook: docs/deployment/RUNBOOK.md#134-alerts (scheduler_heartbeat)
+          runbook: docs/deployment/ALERTS.md#scheduler_heartbeat
 
       # Any scrape target down for 2 min (API metrics endpoint, exporters, Loki, Alloy, Alertmanager).
       - alert: StoreplixScrapeDown
@@ -119,7 +123,7 @@ groups:
           severity: sev2
         annotations:
           summary: 'Prometheus cannot scrape {{ $labels.job }} ({{ $labels.instance }})'
-          runbook: docs/deployment/RUNBOOK.md#134-alerts (StoreplixScrapeDown)
+          runbook: docs/deployment/ALERTS.md#storeplixscrapedown
 
   - name: storeplix-providers
     rules:
@@ -132,4 +136,66 @@ groups:
           rule: provider_down
         annotations:
           summary: 'Provider {{ $labels.component }} is down'
-          runbook: docs/deployment/RUNBOOK.md#134-alerts (provider_down)
+          runbook: docs/deployment/ALERTS.md#provider_down
+
+  # Phase 9b (PHASE-9B-CONTRACT §6.2, §6.3, P9B-12): backups. The API renders the gauges from the backup host's
+  # reports (/internal/metrics); every rule is gated on storeplix_backups_monitored == 1 (BACKUPS_MONITORED=true), so a
+  # stack without backups configured never pages. Thresholds in seconds: 26 h = 93600, 10 min = 600, 35 d = 3024000.
+  - name: storeplix-backups
+    rules:
+      - alert: StoreplixBackupStale
+        expr: |
+          max(storeplix_backups_monitored) == 1
+          and on()
+          (time() - max(storeplix_backup_last_success_timestamp_seconds{kind=~"full|differential"}) > 93600)
+        labels:
+          severity: sev2
+          rule: backup_stale
+          component: backups
+        annotations:
+          summary: No successful base backup (full or differential) for more than 26 h
+          runbook: docs/deployment/ALERTS.md#backup_stale
+
+      - alert: StoreplixWalArchiveStale
+        expr: |
+          max(storeplix_backups_monitored) == 1
+          and on()
+          (
+            (time() - max(storeplix_wal_last_archived_timestamp_seconds) > 600)
+            or
+            (max(storeplix_wal_archive_failing) == 1)
+          )
+        labels:
+          severity: sev2
+          rule: wal_archive_stale
+          component: backups
+        annotations:
+          summary: WAL not archived for more than 10 min, or archiving failing or off
+          runbook: docs/deployment/ALERTS.md#wal_archive_stale
+
+      - alert: StoreplixRestoreDrillOverdue
+        expr: |
+          max(storeplix_backups_monitored) == 1
+          and on()
+          (time() - max(storeplix_backup_last_success_timestamp_seconds{kind="restore_drill"}) > 3024000)
+        labels:
+          severity: sev3
+          rule: restore_drill_overdue
+          component: backups
+        annotations:
+          summary: No passed restore drill for more than 35 days
+          runbook: docs/deployment/ALERTS.md#restore_drill_overdue
+
+      # Prometheus only (no in-app twin): the backup host has not reported for 1 h (the in-app path shows "stale" after
+      # 30 min). Usually the status timer, the backup host, or BACKUP_REPORT_TOKEN.
+      - alert: StoreplixBackupReportMissing
+        expr: |
+          max(storeplix_backups_monitored) == 1
+          and on()
+          (time() - max(storeplix_backup_last_report_timestamp_seconds) > 3600)
+        labels:
+          severity: sev3
+          component: backups
+        annotations:
+          summary: No report from the backup host for more than 1 h
+          runbook: docs/deployment/ALERTS.md#storeplixbackupreportmissing

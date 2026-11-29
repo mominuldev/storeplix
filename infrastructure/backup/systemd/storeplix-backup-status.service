@@ -1,0 +1,20 @@
+# Store Plix Phase 9b (PHASE-9B-CONTRACT §3.2, P9B-4). Install: docs/deployment/BACKUP-RESTORE.md §2.
+# Runs on the database host as postgres with the backup env (/etc/storeplix/backup.env, root:postgres 0640 or
+# postgres 0600). Database in the postgres-backup container instead: use the drop-in from BACKUP-RESTORE.md §2.6.
+[Unit]
+Description=Store Plix backup status report
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+EnvironmentFile=/etc/storeplix/backup.env
+ExecStart=/usr/local/bin/report-status.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=10min
+PrivateTmp=true
+NoNewPrivileges=true

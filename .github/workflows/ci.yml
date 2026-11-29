@@ -30,6 +30,7 @@ jobs:
       web: ${{ steps.filter.outputs.web }}
       themes: ${{ steps.filter.outputs.themes }}
       observability: ${{ steps.filter.outputs.observability }}
+      backups: ${{ steps.filter.outputs.backups }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -61,6 +62,18 @@ jobs:
               - 'infrastructure/observability/**'
               - 'infrastructure/nginx/**'
               - 'infrastructure/docker/**'
+              - 'docker-compose.yml'
+              - '.github/workflows/ci.yml'
+            # Phase 9b (PHASE-9B-CONTRACT §9.4): backup image, scripts, units, the verify command and what it checks.
+            backups:
+              - 'infrastructure/backup/**'
+              - 'infrastructure/docker/postgres-backup/**'
+              - 'infrastructure/docker/postgres/**'
+              - 'apps/api/app/Domain/Backups/**'
+              - 'apps/api/database/**'
+              - 'apps/api/config/backups.php'
+              - 'apps/api/config/database.php'
+              - 'apps/api/routes/api.php'
               - 'docker-compose.yml'
               - '.github/workflows/ci.yml'
 
@@ -1778,6 +1791,18 @@ jobs:
           expect 404 http://127.0.0.1:18001/api/v1/internal/metrics/
           expect 404 http://127.0.0.1:18001/api/v1/internal/domains/allowed
           expect 404 http://127.0.0.1:18001/api/v1/health
+          # Phase 9b (PHASE-9B §9.3, S364): backup reports are POST-only on :8001 and 404 on the public listener.
+          for p in runs drills status; do
+            expect 404 -X POST http://127.0.0.1:18000/api/v1/internal/backups/$p
+            expect 404 -X POST http://127.0.0.1:18000/api/v1/internal/Backups/$p
+            expect 404 -X POST http://127.0.0.1:18000/index.php/api/v1/internal/backups/$p
+            expect 502 -X POST http://127.0.0.1:18001/api/v1/internal/backups/$p
+            expect 403 http://127.0.0.1:18001/api/v1/internal/backups/$p
+            expect 404 -X POST http://127.0.0.1:18001/api/v1/internal/backups/$p/
+          done
+          expect 404 -X POST http://127.0.0.1:18001/api/v1/internal/backups/other
+          head -c 70000 /dev/zero | tr '\0' 'a' > "$RUNNER_TEMP/big.json"
+          expect 413 -X POST --data-binary @"$RUNNER_TEMP/big.json" http://127.0.0.1:18001/api/v1/internal/backups/runs
           # Request id: a valid inbound id is kept in the access log, an invalid one is replaced (32 hex).
           curl -s -o /dev/null -H 'X-Request-Id: ci-request-0001' http://127.0.0.1:18000/index.php/x
           curl -s -o /dev/null -H 'X-Request-Id: bad"id' http://127.0.0.1:18000/index.php/y
@@ -1791,14 +1816,306 @@ jobs:
           docker rm -f nginx-ci >/dev/null 2>&1 || true
           docker network rm obs-ci >/dev/null 2>&1 || true
 
+  # Phase 9b (PHASE-9B-CONTRACT §9.4, P9B-21, S372, S373): the backup tooling end to end with the real image and an
+  # S3-compatible server (SeaweedFS, compose `backups` profile): shellcheck + systemd units, compose profile isolation,
+  # stanza + full backup (encrypted, reported 201, replay 200), marker A, WAL switch, target time T, marker B,
+  # differential, then restore-drill.sh restores to T into a scratch container, boots the API against it and runs
+  # backups:verify-restore (all checks pass), A present / B absent, drill reported (201, replay 200), < 15 min, and no
+  # secret in any log. Reports go to the API run with `php -S` on the runner (sqlite) at host.docker.internal:8099.
+  backup-restore:
+    name: backup-restore (pgBackRest full + diff, PITR restore, verify)
+    needs: changes
+    if: needs.changes.outputs.backups == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      # CI-only values (S373: every log of this job is grepped for them at the end).
+      PGBACKREST_REPO1_S3_KEY: ci-backup-access-key-7f3a
+      PGBACKREST_REPO1_S3_KEY_SECRET: ci-backup-secret-key-5d81c2e9a4b7
+      PGBACKREST_REPO1_CIPHER_PASS: ci-backup-cipher-pass-9b0e4c7d2f61aa
+      BACKUP_REPORT_TOKEN: ci-backup-report-token-0123456789abcdef
+      BACKUP_REPORT_URL: http://host.docker.internal:8099/api/v1/internal/backups
+      BACKUP_REPORTER_NAME: ci-db
+      COMPOSE_PROFILES: backups
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck infrastructure/backup/*.sh
+        working-directory: infrastructure/backup
+        run: |
+          shellcheck --version | head -2
+          shellcheck -x ./*.sh
+      - name: systemd units (systemd-analyze verify + calendars)
+        run: |
+          sudo useradd --system postgres 2>/dev/null || true
+          sudo install -d /etc/storeplix && sudo touch /etc/storeplix/backup.env
+          sudo install -m 0755 infrastructure/backup/*.sh /usr/local/bin/
+          sudo systemd-analyze verify infrastructure/backup/systemd/*.service infrastructure/backup/systemd/*.timer
+          for f in infrastructure/backup/systemd/*.timer; do
+            cal=$(sed -n 's/^OnCalendar=//p' "$f")
+            echo "== $(basename "$f"): $cal"
+            systemd-analyze calendar "$cal" | sed -n '1,4p'
+            grep -qx 'Persistent=true' "$f" || { echo "::error::$f: Persistent=true missing (P9B-4)"; exit 1; }
+          done
+          grep -q 'Sun \*-\*-\* 02:00:00 Asia/Dhaka' infrastructure/backup/systemd/storeplix-backup-full.timer
+          grep -q 'Mon..Sat \*-\*-\* 02:00:00 Asia/Dhaka' infrastructure/backup/systemd/storeplix-backup-differential.timer
+      - name: compose profile isolation (backups), 127.0.0.1 binding, own volume
+        run: |
+          COMPOSE_PROFILES='' docker compose config -q
+          docker compose --profile backups config -q
+          COMPOSE_PROFILES='' docker compose config --format json > "$RUNNER_TEMP/default.json"
+          docker compose --profile backups config --format json > "$RUNNER_TEMP/backups.json"
+          python3 - "$RUNNER_TEMP/default.json" "$RUNNER_TEMP/backups.json" <<'PY'
+          import json, sys
+          default, bk = (json.load(open(p)) for p in sys.argv[1:3])
+          d, b = default["services"], bk["services"]
+          stack = ["backup-s3", "backup-s3-init", "postgres-pitr", "backup-reporter"]
+          errors = []
+          for name in stack:
+              if name in d:
+                  errors.append(f"{name} starts without the backups profile")
+              svc = b.get(name)
+              if svc is None:
+                  errors.append(f"{name} missing from the backups profile"); continue
+              if svc.get("profiles") != ["backups"]:
+                  errors.append(f"{name}: profiles must be exactly ['backups']")
+              for port in svc.get("ports", []):
+                  if port.get("host_ip") != "127.0.0.1":
+                      errors.append(f"{name}: port {port.get('published')} must bind 127.0.0.1")
+          if set(b) - set(stack) != set(d):
+              errors.append("the profile changes the set of default services")
+          for name in d:
+              if d[name] != b.get(name):
+                  errors.append(f"the profile changes the default service {name}")
+          vols = [v.get("source") for v in b["postgres-pitr"].get("volumes", []) if v.get("type") == "volume"]
+          if vols != ["pgdata_pitr"]:
+              errors.append(f"postgres-pitr must use only the pgdata_pitr volume, got {vols}")
+          if any(v.get("source") == "pgdata_pitr" for v in d.get("postgres", {}).get("volumes", [])):
+              errors.append("dev postgres must not mount pgdata_pitr")
+          img = b["backup-s3"]["image"]
+          if "@sha256:" not in img or img.endswith(":latest"):
+              errors.append(f"backup-s3 image must be an exact tag pinned by digest: {img}")
+          for e in errors:
+              print(f"::error::{e}")
+          print("checked", len(stack), "services;", "FAIL" if errors else "OK")
+          sys.exit(1 if errors else 0)
+          PY
+          grep -Eq '^ARG PG_IMAGE=postgres:16\.[0-9]+-alpine[0-9.]+@sha256:[0-9a-f]{64}$' infrastructure/docker/postgres-backup/Dockerfile \
+            || { echo "::error::postgres base image must be pinned by digest"; exit 1; }
+      - name: Build the postgres-backup image (pgBackRest from source, pinned)
+        run: docker compose --profile backups build postgres-pitr
+      - name: Start backup-s3 + postgres-pitr (archiving on)
+        run: |
+          docker compose --profile backups up -d postgres-pitr
+          for _ in $(seq 1 90); do
+            mode=$(docker compose exec -T postgres-pitr psql -X -At -U storeplix -d storeplix -c 'show archive_mode' 2>/dev/null || true)
+            [ "$mode" = on ] && break
+            sleep 2
+          done
+          [ "$mode" = on ] || { echo "::error::postgres-pitr did not come up with archive_mode=on"; docker compose logs --no-color; exit 1; }
+          docker compose exec -T postgres-pitr psql -X -At -U storeplix -d storeplix \
+            -c "select name || '=' || setting from pg_settings where name in ('wal_level','archive_mode','archive_timeout','archive_command','max_wal_senders') order by name"
+          docker compose logs --no-color backup-s3-init
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, intl, pdo_pgsql, pdo_sqlite, redis, bcmath, zip, pcntl, posix
+          ini-values: memory_limit=1G
+          coverage: none
+          tools: composer:v2
+      - name: Composer cache dir
+        id: composer-cache
+        working-directory: apps/api
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
+      - name: Composer install + env
+        working-directory: apps/api
+        run: |
+          composer install --no-interaction --prefer-dist --no-progress
+          cp .env.example .env
+          php artisan key:generate
+      - name: Migrate + seed postgres-pitr (storeplix_owner, never the dev database)
+        working-directory: apps/api
+        env:
+          DB_CONNECTION: pgsql
+          DB_HOST: 127.0.0.1
+          DB_PORT: '5433'
+          DB_DATABASE: storeplix
+          DB_USERNAME: storeplix_app
+          DB_PASSWORD: storeplix_app
+          DB_OWNER_USERNAME: storeplix_owner
+          DB_OWNER_PASSWORD: storeplix_owner
+          DB_ADMIN_USERNAME: storeplix_admin
+          DB_ADMIN_PASSWORD: storeplix_admin
+          TENANCY_RLS: 'true'
+          CACHE_STORE: array
+          QUEUE_CONNECTION: sync
+          SESSION_DRIVER: array
+          STOREFRONT_REVALIDATE_URL: ''
+        run: php artisan migrate --seed --force --database=pgsql_owner
+      - name: Report receiver (API on sqlite, php -S :8099)
+        working-directory: apps/api
+        run: |
+          touch "$RUNNER_TEMP/reports.sqlite"
+          export DB_CONNECTION=sqlite DB_DATABASE="$RUNNER_TEMP/reports.sqlite" CACHE_STORE=array QUEUE_CONNECTION=sync \
+            SESSION_DRIVER=array STOREFRONT_REVALIDATE_URL=''
+          php artisan migrate --force > /dev/null
+          nohup php -S 0.0.0.0:8099 -t public vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php \
+            > "$RUNNER_TEMP/receiver.log" 2>&1 &
+          for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8099/api/v1/health && break; sleep 1; done
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8099/api/v1/internal/backups/runs)
+          [ "$code" = 401 ] || { echo "::error::report endpoint without a bearer answered ${code} (want 401)"; exit 1; }
+          # The container reaches the runner through host.docker.internal.
+          docker compose exec -T postgres-pitr curl -s -o /dev/null -w 'from postgres-pitr: %{http_code}\n' \
+            http://host.docker.internal:8099/api/v1/health
+      - name: stanza-create, archive check, full backup (encrypted, reported 201, replay 200)
+        run: |
+          set -o pipefail
+          x() { docker compose exec -T -u postgres postgres-pitr "$@"; }
+          x pgbackrest --stanza=storeplix stanza-create 2>&1 | tee "$RUNNER_TEMP/stanza.log"
+          x run-backup.sh check 2>&1 | tee "$RUNNER_TEMP/check.log"
+          grep -q 'report to /runs: HTTP 201' "$RUNNER_TEMP/check.log" || { echo "::error::archive_check run not reported"; exit 1; }
+          start=$(date +%s)
+          x run-backup.sh full 2>&1 | tee "$RUNNER_TEMP/full.log"
+          echo "full backup took $(( $(date +%s) - start )) s"
+          grep -q 'report to /runs: HTTP 201' "$RUNNER_TEMP/full.log" || { echo "::error::full backup run not reported (201)"; exit 1; }
+          x pgbackrest --stanza=storeplix info 2>&1 | tee "$RUNNER_TEMP/info.log"
+          grep -q 'cipher: aes-256-cbc' "$RUNNER_TEMP/info.log" || { echo "::error::repository is not encrypted (S372)"; exit 1; }
+          x cat /var/spool/storeplix-backup/last/last-run-full.json > "$RUNNER_TEMP/run-full.json"
+          jq -e '.kind == "full" and .status == "succeeded" and (.label | test("F$")) and .size_bytes > 0' "$RUNNER_TEMP/run-full.json"
+          code=$(curl -s -o "$RUNNER_TEMP/replay.json" -w '%{http_code}' -H "Authorization: Bearer ${BACKUP_REPORT_TOKEN}" \
+            -H 'Content-Type: application/json' -H 'Accept: application/json' --data-binary @"$RUNNER_TEMP/run-full.json" \
+            http://127.0.0.1:8099/api/v1/internal/backups/runs)
+          [ "$code" = 200 ] || { echo "::error::run replay answered ${code} (want 200, P9B-8)"; cat "$RUNNER_TEMP/replay.json"; exit 1; }
+      - name: Marker A, WAL switch, target time T, marker B, differential
+        run: |
+          set -o pipefail
+          q() { docker compose exec -T postgres-pitr psql -X -At -v ON_ERROR_STOP=1 -U storeplix -d storeplix -c "$1"; }
+          x() { docker compose exec -T -u postgres postgres-pitr "$@"; }
+          wait_archived() {
+            local seg="$1"
+            for _ in $(seq 1 90); do
+              last=$(q "select coalesce(last_archived_wal, '') from pg_stat_archiver")
+              [[ "$last" > "$seg" || "$last" == "$seg" ]] && return 0
+              sleep 2
+            done
+            echo "::error::WAL ${seg} not archived within 180 s (last ${last})"; return 1
+          }
+          # row_counts_sane needs an audit row; the demo seed may not write one.
+          [ "$(q 'select count(*) from audit_logs')" -gt 0 ] || \
+            q "insert into audit_logs (id, actor_type, action, created_at) values ('01JCIBACKUPRESTORESEED0000', 'system', 'ci.backup_restore_seed', now() - interval '1 minute')"
+          q "create table ci_pitr_marker (name text primary key, at timestamptz not null default clock_timestamp())"
+          q "insert into ci_pitr_marker (name) values ('A')"
+          wait_archived "$(q 'select pg_walfile_name(pg_switch_wal())')"
+          sleep 2
+          T=$(q "select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")
+          echo "T=${T}" | tee -a "$GITHUB_ENV"
+          sleep 3
+          q "insert into ci_pitr_marker (name) values ('B')"
+          x run-backup.sh differential 2>&1 | tee "$RUNNER_TEMP/diff.log"
+          grep -q 'report to /runs: HTTP 201' "$RUNNER_TEMP/diff.log" || { echo "::error::differential run not reported"; exit 1; }
+          wait_archived "$(q 'select pg_walfile_name(pg_switch_wal())')"
+          x pgbackrest --stanza=storeplix info
+          x report-status.sh 2>&1 | tee "$RUNNER_TEMP/status.log"
+          grep -q 'report to /status: HTTP 202' "$RUNNER_TEMP/status.log" || { echo "::error::status snapshot not accepted (202)"; exit 1; }
+          x cat /var/spool/storeplix-backup/last/last-status.json | jq -e '.repository.encrypted == true and .repository.full_count == 1 and .repository.differential_count == 1 and .archiver.archive_mode == "on"'
+      - name: Restore drill to T (restore-drill.sh --docker), verify, A present / B absent, reported
+        env:
+          DRILL_API_PATH: ${{ github.workspace }}/apps/api
+          DRILL_IMAGE: storeplix-postgres-backup:dev
+          DRILL_DOCKER_NETWORK: storeplix_default
+          PGBACKREST_STANZA: storeplix
+          PGBACKREST_REPO1_S3_BUCKET: storeplix-backups-dev
+          PGBACKREST_REPO1_S3_ENDPOINT: http://backup-s3:9000
+          PGBACKREST_REPO1_S3_REGION: us-east-1
+          PGBACKREST_REPO1_S3_URI_STYLE: path
+          BACKUP_REPORT_URL: http://127.0.0.1:8099/api/v1/internal/backups
+          BACKUP_REPORTER_NAME: ci-drill
+        run: |
+          set -o pipefail
+          export BACKUP_SPOOL_DIR="$RUNNER_TEMP/spool"
+          start=$(date +%s)
+          set +e
+          infrastructure/backup/restore-drill.sh --docker --keep --target "$T" --run-by "CI backup-restore" \
+            > "$RUNNER_TEMP/drill.out" 2> "$RUNNER_TEMP/drill.err"
+          code=$?
+          set -e
+          elapsed=$(( $(date +%s) - start ))
+          cat "$RUNNER_TEMP/drill.err" "$RUNNER_TEMP/drill.out"
+          jq . "$BACKUP_SPOOL_DIR/last/last-drill.json" || true
+          [ "$code" = 0 ] || { echo "::error::restore-drill.sh exited ${code}"; exit 1; }
+          grep -Eq '^DRILL-[0-9]{4,} passed' "$RUNNER_TEMP/drill.out" || { echo "::error::drill not reported as passed"; exit 1; }
+          [ "$elapsed" -lt 900 ] || { echo "::error::drill took ${elapsed} s (>= 15 min)"; exit 1; }
+          jq -e '[.checks[] | select(.passed | not)] | length == 0' "$BACKUP_SPOOL_DIR/last/last-drill.json"
+          jq -e '[.checks[].key] | index("api_boots") != null and index("migrations_current") != null and index("tenant_reads_isolated") != null' \
+            "$BACKUP_SPOOL_DIR/last/last-drill.json"
+          pg=$(docker ps --format '{{.Names}}' | grep -E '^storeplix-drill-.*-pg$' | head -n 1)
+          s() { docker exec -u postgres "$pg" psql -X -At -U storeplix_owner -d storeplix -c "$1"; }
+          a=$(s "select count(*) from ci_pitr_marker where name = 'A'")
+          b=$(s "select count(*) from ci_pitr_marker where name = 'B'")
+          echo "restored to ${T}: marker A=${a}, marker B=${b}"
+          if [ "$a" != 1 ] || [ "$b" != 0 ]; then
+            echo "::error::PITR to T must keep A and drop B (A=${a}, B=${b})"; exit 1
+          fi
+          # The verify command on its own, as the runbook runs it (JSON, all checks pass).
+          (cd apps/api && DB_RESTORE_HOST=127.0.0.1 DB_RESTORE_PORT=5434 DB_RESTORE_DATABASE=storeplix \
+            DB_RESTORE_USERNAME=storeplix DB_RESTORE_PASSWORD=x CACHE_STORE=array \
+            php artisan backups:verify-restore --connection=pgsql_restore --target="$T" --json) | tee "$RUNNER_TEMP/verify.json"
+          jq -e '.passed == true' "$RUNNER_TEMP/verify.json"
+          # Replay of the drill report → 200 (P9B-8).
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${BACKUP_REPORT_TOKEN}" \
+            -H 'Content-Type: application/json' -H 'Accept: application/json' \
+            --data-binary @"$BACKUP_SPOOL_DIR/last/last-drill.json" http://127.0.0.1:8099/api/v1/internal/backups/drills)
+          [ "$code" = 200 ] || { echo "::error::drill replay answered ${code} (want 200)"; exit 1; }
+          # shellcheck disable=SC2016
+          php -r '$db = new PDO("sqlite:" . $argv[1]);
+            foreach (["backup_runs", "restore_drills", "backup_status_reports"] as $t) {
+              echo $t, "=", $db->query("select count(*) from $t")->fetchColumn(), PHP_EOL; }' "$RUNNER_TEMP/reports.sqlite" \
+            | tee "$RUNNER_TEMP/rows.txt"
+          for want in backup_runs=3 restore_drills=1 backup_status_reports=1; do
+            grep -qx "$want" "$RUNNER_TEMP/rows.txt" || { echo "::error::expected ${want} in the receiver database"; exit 1; }
+          done
+      - name: No secret in any output (S373)
+        if: always()
+        run: |
+          docker compose logs --no-color postgres-pitr backup-s3-init > "$RUNNER_TEMP/compose.log" 2>&1 || true
+          docker compose exec -T postgres-pitr sh -c 'cat /var/log/pgbackrest/*.log' > "$RUNNER_TEMP/pgbackrest-files.log" 2>&1 || true
+          docker compose exec -T postgres-pitr sh -c 'cat /var/spool/storeplix-backup/last/*.json' > "$RUNNER_TEMP/payloads.log" 2>&1 || true
+          cat "$RUNNER_TEMP"/spool/last/*.json > "$RUNNER_TEMP/drill-payloads.log" 2>/dev/null || true
+          leaks=0
+          for v in "$PGBACKREST_REPO1_S3_KEY" "$PGBACKREST_REPO1_S3_KEY_SECRET" "$PGBACKREST_REPO1_CIPHER_PASS" "$BACKUP_REPORT_TOKEN"; do
+            if grep -lF -- "$v" "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/*.out "$RUNNER_TEMP"/*.err "$RUNNER_TEMP"/*.json 2>/dev/null; then
+              echo "::error::a secret value appears in the files above"; leaks=1
+            fi
+          done
+          docker compose exec -T postgres-pitr grep -rlF -- "$PGBACKREST_REPO1_CIPHER_PASS" /etc/pgbackrest && leaks=1 || true
+          [ "$leaks" = 0 ] && echo "no secret found in $(find "$RUNNER_TEMP" -maxdepth 1 -type f | wc -l) files"
+          exit $leaks
+      - if: failure()
+        name: Diagnostics
+        run: |
+          docker compose ps -a || true
+          docker compose logs --no-color --tail 200 || true
+          tail -50 "$RUNNER_TEMP/receiver.log" 2>/dev/null || true
+          tail -100 apps/api/storage/logs/*.log 2>/dev/null || true
+      - if: always()
+        name: Clean up (CI runner only)
+        run: |
+          docker ps -a --format '{{.Names}}' | grep -E '^storeplix-drill-' | xargs -r docker rm -f || true
+          docker volume ls --format '{{.Name}}' | grep -E '^storeplix-drill-' | xargs -r docker volume rm -f || true
+          docker compose down -v --remove-orphans || true
+
   # Single required status for branch protection.
   ci-ok:
     if: always()
-    needs: [changes, api, api-postgres, api-perf, api-rls, api-documents, web, themes, observability-config]
+    needs: [changes, api, api-postgres, api-perf, api-rls, api-documents, web, themes, observability-config, backup-restore]
     runs-on: ubuntu-latest
     steps:
       - name: Verify job results
         run: |
-          for r in "${{ needs.changes.result }}" "${{ needs.api.result }}" "${{ needs.api-postgres.result }}" "${{ needs.api-perf.result }}" "${{ needs.api-rls.result }}" "${{ needs.api-documents.result }}" "${{ needs.web.result }}" "${{ needs.themes.result }}" "${{ needs.observability-config.result }}"; do
+          for r in "${{ needs.changes.result }}" "${{ needs.api.result }}" "${{ needs.api-postgres.result }}" "${{ needs.api-perf.result }}" "${{ needs.api-rls.result }}" "${{ needs.api-documents.result }}" "${{ needs.web.result }}" "${{ needs.themes.result }}" "${{ needs.observability-config.result }}" "${{ needs.backup-restore.result }}"; do
             case "$r" in success|skipped) ;; *) echo "job result: $r"; exit 1 ;; esac
           done

@@ -24,6 +24,12 @@
 #   Needs METRICS_TOKEN (>= 32 chars) in .env for the API scrape; alert mail goes to Mailpit by default.
 #   Without the profile no monitoring container runs; the app still logs JSON (LOG_STACK=json) with a request id.
 #
+# Backups lab (Phase 9b, PHASE-9B-CONTRACT §9.1, docs/deployment/BACKUP-RESTORE.md §9) — OFF unless the profile is named:
+#   docker compose --profile backups up -d --build
+#   postgres-pitr (Postgres 16 + pgBackRest, OWN volume pgdata_pitr) ... 127.0.0.1:5433
+#   backup-s3 (S3-compatible server, dev/CI only) ..................... 127.0.0.1:9000 (S3 API) / :9001 (filer UI)
+#   The dev `postgres` service and its `pgdata` volume are never touched by this profile.
+#
 # Ports (dev defaults moved off 8000/5173/5174/3000 so Store Plix can run beside other local projects)
 #   - Node dev servers listen on the SAME port inside and outside the container: storefront 3010, merchant 5183,
 #     super-admin 5184. Their package.json dev scripts already pass --port, so the compose command, the published
@@ -216,6 +222,10 @@ x-api-env: &api-env
   # an empty env value would reach config() as "" instead of the default.
   REDIS_OBSERVABILITY_DB: ${REDIS_OBSERVABILITY_DB:-2}
   METRICS_TOKEN: ${METRICS_TOKEN:-}
+  # Phase 9b (PHASE-9B §4.1, P9B-7): bearer of POST /api/v1/internal/backups/{runs,drills,status} (nginx:8001 only),
+  # shared with the backup host (postgres-pitr / backup-reporter below). Empty → those routes answer 404.
+  # BACKUPS_MONITORED is deliberately not mapped here (set it in apps/api/.env to demo the Backups card).
+  BACKUP_REPORT_TOKEN: ${BACKUP_REPORT_TOKEN:-}
   OBSERVABILITY_API_READY_URL: ${OBSERVABILITY_API_READY_URL:-http://nginx:8000/api/v1/health/ready}
   OBSERVABILITY_STOREFRONT_HEALTH_URL: ${OBSERVABILITY_STOREFRONT_HEALTH_URL:-http://storefront:3010/api/health}
   OBSERVABILITY_MERCHANT_DASHBOARD_URL: ${OBSERVABILITY_MERCHANT_DASHBOARD_URL:-http://merchant-dashboard:5183/}
@@ -272,6 +282,29 @@ x-node-common: &node-common
     js-deps:
       condition: service_completed_successfully
   restart: unless-stopped
+
+# Phase 9b `backups` profile (services at the end of this file): one image for postgres-pitr, backup-s3-init and
+# backup-reporter, and the repository env they share. pgBackRest reads PGBACKREST_* from the environment natively,
+# so the key, key secret and cipher passphrase are never written to a file. DEV-ONLY defaults.
+x-backup-image: &backup-image
+  build:
+    context: ./infrastructure
+    dockerfile: docker/postgres-backup/Dockerfile
+  image: storeplix-postgres-backup:dev
+
+x-backup-repo-env: &backup-repo-env
+  PGBACKREST_STANZA: storeplix
+  PGBACKREST_REPO1_S3_BUCKET: ${PGBACKREST_REPO1_S3_BUCKET:-storeplix-backups-dev}
+  PGBACKREST_REPO1_S3_ENDPOINT: ${PGBACKREST_REPO1_S3_ENDPOINT:-http://backup-s3:9000}
+  PGBACKREST_REPO1_S3_REGION: ${PGBACKREST_REPO1_S3_REGION:-us-east-1}
+  PGBACKREST_REPO1_S3_URI_STYLE: ${PGBACKREST_REPO1_S3_URI_STYLE:-path}
+  PGBACKREST_REPO1_S3_KEY: ${PGBACKREST_REPO1_S3_KEY:-storeplix-dev-backup}
+  PGBACKREST_REPO1_S3_KEY_SECRET: ${PGBACKREST_REPO1_S3_KEY_SECRET:-dev-backup-secret-change-me-0123456789}
+  PGBACKREST_REPO1_CIPHER_PASS: ${PGBACKREST_REPO1_CIPHER_PASS:-dev-backup-cipher-pass-change-me-0123456789}
+  BACKUP_REPORT_URL: ${BACKUP_REPORT_URL:-http://nginx:8001/api/v1/internal/backups}
+  BACKUP_REPORT_TOKEN: ${BACKUP_REPORT_TOKEN:-}
+  BACKUP_REPORTER_NAME: ${BACKUP_REPORTER_NAME:-postgres-pitr}
+  TZ: UTC
 
 services:
   postgres:
@@ -933,6 +966,127 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # ---------------------------------------------------------------------------------------------------------------
+  # Phase 9b backups profile (PHASE-9B-CONTRACT §9.1, P9B-21, ADR 0032, RUNBOOK §14, BACKUP-RESTORE.md §9). Every
+  # service below has `profiles: ["backups"]`, so `docker compose up` without `--profile backups` never starts them.
+  # It runs a SEPARATE Postgres (`postgres-pitr`, volume `pgdata_pitr`, 127.0.0.1:5433) with continuous WAL archiving
+  # into a local S3-compatible bucket; the dev `postgres` service and `pgdata` volume are never used or touched.
+  #
+  # S3-compatible server choice (contract VERIFY item, 2026-11-29): MinIO stopped publishing community images in late
+  # 2025 and `minio/minio` is no longer listed on Docker Hub (no tag or digest could be verified), so the lab uses
+  # SeaweedFS 4.53 (chrislusf/seaweedfs, released 2026-11-08, Apache-2.0, `weed server -s3`), pinned by digest.
+  # Dev/CI only; production uses the provider's bucket in the separate backup account (Q409). pgBackRest 2.60 talks
+  # to it over plain http inside the compose network (it accepts http:// S3 endpoints).
+  # Image storeplix-postgres-backup:dev = infrastructure/docker/postgres-backup/Dockerfile (postgres:16.15-alpine3.24
+  # by digest + pgBackRest 2.60.0). All published ports bind 127.0.0.1.
+  # ---------------------------------------------------------------------------------------------------------------
+
+  backup-s3:
+    image: chrislusf/seaweedfs:4.53@sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0
+    profiles: ["backups"]
+    # The S3 identity file is written from env at start (dev keys only; never a file in git).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        umask 077 &&
+        printf '{"identities":[{"name":"storeplix-backup","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","List","Tagging","Write"]}]}'
+        "$${S3_ACCESS_KEY}" "$${S3_SECRET_KEY}" > /tmp/s3.json &&
+        exec weed server -dir=/data -ip.bind=0.0.0.0 -volume.max=0 -master.volumeSizeLimitMB=256
+        -filer.port=8888 -s3 -s3.port=9000 -s3.config=/tmp/s3.json
+    environment:
+      S3_ACCESS_KEY: ${PGBACKREST_REPO1_S3_KEY:-storeplix-dev-backup}
+      S3_SECRET_KEY: ${PGBACKREST_REPO1_S3_KEY_SECRET:-dev-backup-secret-change-me-0123456789}
+    volumes:
+      - backup_s3_data:/data
+    ports:
+      - "127.0.0.1:${BACKUP_S3_PORT:-9000}:9000"           # S3 API
+      - "127.0.0.1:${BACKUP_S3_CONSOLE_PORT:-9001}:8888"   # filer browser UI (SeaweedFS has no MinIO-style console)
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9000/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+
+  # One-shot: bucket `storeplix-backups-dev` (+ versioning, P9B-6) via S3 PUT with curl SigV4; idempotent.
+  backup-s3-init:
+    <<: *backup-image
+    profiles: ["backups"]
+    command: ["backup-s3-init.sh"]
+    environment:
+      <<: *backup-repo-env
+    depends_on:
+      backup-s3:
+        condition: service_started
+    restart: "no"
+
+  # Postgres 16 + pgBackRest (P9B-2): archive_command → repository, stanza `storeplix`. First run (BACKUP-RESTORE §9):
+  #   docker compose --profile backups exec -u postgres postgres-pitr pgbackrest --stanza=storeplix stanza-create
+  #   docker compose --profile backups exec -u postgres postgres-pitr run-backup.sh full
+  # Runs and status reports go to http://nginx:8001/api/v1/internal/backups (start the default stack too; when it is
+  # down the reports are spooled and the backup still succeeds).
+  postgres-pitr:
+    <<: *backup-image
+    profiles: ["backups"]
+    environment:
+      <<: *backup-repo-env
+      POSTGRES_DB: ${POSTGRES_DB:-storeplix}
+      POSTGRES_USER: ${POSTGRES_USER:-storeplix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-storeplix}
+      STOREPLIX_OWNER_PASSWORD: ${STOREPLIX_OWNER_PASSWORD:-storeplix_owner}
+      STOREPLIX_APP_PASSWORD: ${STOREPLIX_APP_PASSWORD:-storeplix_app}
+      STOREPLIX_ADMIN_PASSWORD: ${STOREPLIX_ADMIN_PASSWORD:-storeplix_admin}
+      PGBACKREST_PG1_USER: ${POSTGRES_USER:-storeplix}
+      # psql defaults for `exec -u postgres … report-status.sh` (the lab's superuser is not named postgres).
+      PGUSER: ${POSTGRES_USER:-storeplix}
+      PGDATABASE: ${POSTGRES_DB:-storeplix}
+    ports:
+      - "127.0.0.1:${POSTGRES_PITR_PORT:-5433}:5432"
+    volumes:
+      - pgdata_pitr:/var/lib/postgresql/data
+      # Same roles as the dev database (PHASE-5B §2.1); runs once on a fresh pgdata_pitr volume, after the image's own
+      # 00-storeplix-backup.sh (include_if_exists postgresql.backup.conf).
+      - ./infrastructure/docker/postgres/initdb/01-roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+    # CI posts reports to `php artisan serve` on the runner (BACKUP_REPORT_URL=http://host.docker.internal:…).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      backup-s3-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # Optional: the 15-minute status snapshot (report-status.sh) in a loop, like the production status timer.
+  backup-reporter:
+    <<: *backup-image
+    profiles: ["backups"]
+    command:
+      - bash
+      - -c
+      - >-
+        while :; do su-exec postgres report-status.sh || echo "status report not delivered (spooled)";
+        sleep "$${BACKUP_STATUS_INTERVAL_SECONDS:-900}"; done
+    environment:
+      <<: *backup-repo-env
+      PGHOST: postgres-pitr
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:-storeplix}
+      PGUSER: ${POSTGRES_USER:-storeplix}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-storeplix}
+      BACKUP_STATUS_INTERVAL_SECONDS: ${BACKUP_STATUS_INTERVAL_SECONDS:-900}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres-pitr:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   pgdata:
   redisdata:
@@ -950,3 +1104,6 @@ volumes:
   grafana_data:
   loki_data:
   alloy_data:
+  # Phase 9b backups profile (created only when the profile runs). Never the dev `pgdata`.
+  pgdata_pitr:
+  backup_s3_data:

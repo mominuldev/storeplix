@@ -23,7 +23,7 @@ tests:
               component: api
             exp_annotations:
               summary: API 5xx rate above 1 % of requests over 5 min
-              runbook: docs/deployment/RUNBOOK.md#134-alerts (api_5xx_rate)
+              runbook: docs/deployment/ALERTS.md#api_5xx_rate
 
   # --- api_5xx_rate: 0.5 % 5xx → quiet.
   - interval: 30s
@@ -72,7 +72,7 @@ tests:
               component: api
             exp_annotations:
               summary: API p95 latency above 500 ms over 10 min
-              runbook: docs/deployment/RUNBOOK.md#134-alerts (api_p95_latency)
+              runbook: docs/deployment/ALERTS.md#api_p95_latency
 
   # --- api_p95_latency: every request under 0.25 s → quiet.
   - interval: 30s
@@ -124,7 +124,7 @@ tests:
               component: 'queue:sms'
             exp_annotations:
               summary: Oldest ready job on queue sms has waited more than 300 s
-              runbook: docs/deployment/RUNBOOK.md#134-alerts (queue_wait)
+              runbook: docs/deployment/ALERTS.md#queue_wait
 
   # --- db_cpu: idle 0.1 s/s → 90 % busy (fires); a second host idle 0.5 s/s → 50 % (quiet).
   - interval: 30s
@@ -144,7 +144,7 @@ tests:
               instance: 'db-1:9100'
             exp_annotations:
               summary: Database host CPU above 80 % averaged over 10 min
-              runbook: docs/deployment/RUNBOOK.md#134-alerts (db_cpu)
+              runbook: docs/deployment/ALERTS.md#db_cpu
 
   # --- redis_memory from the API gauge: 0.9 → fires.
   - interval: 30s
@@ -161,7 +161,7 @@ tests:
               component: redis
             exp_annotations:
               summary: Redis memory use above 85 %
-              runbook: docs/deployment/RUNBOOK.md#134-alerts (redis_memory)
+              runbook: docs/deployment/ALERTS.md#redis_memory
 
   # --- redis_memory from redis_exporter with maxmemory set: 900 / 1000 → fires.
   - interval: 30s
@@ -182,7 +182,7 @@ tests:
               component: redis
             exp_annotations:
               summary: Redis memory use above 85 %
-              runbook: docs/deployment/RUNBOOK.md#134-alerts (redis_memory)
+              runbook: docs/deployment/ALERTS.md#redis_memory
 
   # --- redis_memory from redis_exporter without maxmemory: 860 / 1000 system memory → fires.
   - interval: 30s
@@ -203,7 +203,7 @@ tests:
               component: redis
             exp_annotations:
               summary: Redis memory use above 85 %
-              runbook: docs/deployment/RUNBOOK.md#134-alerts (redis_memory)
+              runbook: docs/deployment/ALERTS.md#redis_memory
 
   # --- redis_memory: gauge 0.85 (not above) and exporter 800 / 1000 → quiet.
   - interval: 30s
@@ -239,7 +239,7 @@ tests:
               component: scheduler
             exp_annotations:
               summary: Scheduler heartbeat missing for more than 180 s
-              runbook: docs/deployment/RUNBOOK.md#134-alerts (scheduler_heartbeat)
+              runbook: docs/deployment/ALERTS.md#scheduler_heartbeat
 
   # --- scheduler_heartbeat: beating every 30 s → quiet.
   - interval: 30s
@@ -274,7 +274,7 @@ tests:
               component: pathao
             exp_annotations:
               summary: Provider pathao is down
-              runbook: docs/deployment/RUNBOOK.md#134-alerts (provider_down)
+              runbook: docs/deployment/ALERTS.md#provider_down
 
   # --- StoreplixScrapeDown: pending for the first 2 min, then firing.
   - interval: 30s
@@ -296,4 +296,169 @@ tests:
               instance: 'nginx:8001'
             exp_annotations:
               summary: Prometheus cannot scrape storeplix-api (nginx:8001)
-              runbook: docs/deployment/RUNBOOK.md#134-alerts (StoreplixScrapeDown)
+              runbook: docs/deployment/ALERTS.md#storeplixscrapedown
+
+  # ===== Phase 9b backups (PHASE-9B §6.3). time() at eval_time T is T seconds after the epoch, so a timestamp gauge
+  # of -N is N + T seconds old (negative values keep the evaluated range short). 26 h = 93600 s, 10 min = 600 s,
+  # 35 d = 3024000 s, report missing = 3600 s.
+
+  # --- backup_stale: newest successful base backup 25 h old → quiet; 27 h old → fires.
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_backups_monitored'
+        values: '1x10'
+      - series: 'storeplix_backup_last_success_timestamp_seconds{kind="full"}'
+        values: '-89400x10'
+      - series: 'storeplix_backup_last_success_timestamp_seconds{kind="differential"}'
+        values: '-89400x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixBackupStale
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_backups_monitored'
+        values: '1x10'
+      - series: 'storeplix_backup_last_success_timestamp_seconds{kind="full"}'
+        values: '-96900x10'
+      - series: 'storeplix_backup_last_success_timestamp_seconds{kind="differential"}'
+        values: '-96900x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixBackupStale
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              rule: backup_stale
+              component: backups
+            exp_annotations:
+              summary: No successful base backup (full or differential) for more than 26 h
+              runbook: docs/deployment/ALERTS.md#backup_stale
+
+  # --- backup_stale: the full is 27 h old but a differential succeeded 2 h ago → quiet (newest of either kind counts).
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_backups_monitored'
+        values: '1x10'
+      - series: 'storeplix_backup_last_success_timestamp_seconds{kind="full"}'
+        values: '-96900x10'
+      - series: 'storeplix_backup_last_success_timestamp_seconds{kind="differential"}'
+        values: '-6900x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixBackupStale
+        exp_alerts: []
+
+  # --- backup_stale: 27 h old but not monitored (BACKUPS_MONITORED=false) → quiet.
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_backups_monitored'
+        values: '0x10'
+      - series: 'storeplix_backup_last_success_timestamp_seconds{kind="full"}'
+        values: '-96900x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixBackupStale
+        exp_alerts: []
+
+  # --- wal_archive_stale: last archived 5 min ago → quiet; 15 min ago → fires.
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_backups_monitored'
+        values: '1x30'
+      - series: 'storeplix_wal_last_archived_timestamp_seconds'
+        values: '0x30'
+      - series: 'storeplix_wal_archive_failing'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixWalArchiveStale
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: StoreplixWalArchiveStale
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              rule: wal_archive_stale
+              component: backups
+            exp_annotations:
+              summary: WAL not archived for more than 10 min, or archiving failing or off
+              runbook: docs/deployment/ALERTS.md#wal_archive_stale
+
+  # --- wal_archive_stale: archived 1 min ago but archiving now failing → fires.
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_backups_monitored'
+        values: '1x10'
+      - series: 'storeplix_wal_last_archived_timestamp_seconds'
+        values: '240x10'
+      - series: 'storeplix_wal_archive_failing'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixWalArchiveStale
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              rule: wal_archive_stale
+              component: backups
+            exp_annotations:
+              summary: WAL not archived for more than 10 min, or archiving failing or off
+              runbook: docs/deployment/ALERTS.md#wal_archive_stale
+
+  # --- restore_drill_overdue: last passed drill 30 d ago → quiet; 36 d ago → fires.
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_backups_monitored'
+        values: '1x10'
+      - series: 'storeplix_backup_last_success_timestamp_seconds{kind="restore_drill"}'
+        values: '-2591700x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixRestoreDrillOverdue
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_backups_monitored'
+        values: '1x10'
+      - series: 'storeplix_backup_last_success_timestamp_seconds{kind="restore_drill"}'
+        values: '-3110100x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixRestoreDrillOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: sev3
+              rule: restore_drill_overdue
+              component: backups
+            exp_annotations:
+              summary: No passed restore drill for more than 35 days
+              runbook: docs/deployment/ALERTS.md#restore_drill_overdue
+
+  # --- StoreplixBackupReportMissing: no report for 30 min → quiet; 2 h → fires.
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_backups_monitored'
+        values: '1x10'
+      - series: 'storeplix_backup_last_report_timestamp_seconds'
+        values: '-1500x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixBackupReportMissing
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_backups_monitored'
+        values: '1x10'
+      - series: 'storeplix_backup_last_report_timestamp_seconds'
+        values: '-6900x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixBackupReportMissing
+        exp_alerts:
+          - exp_labels:
+              severity: sev3
+              component: backups
+            exp_annotations:
+              summary: No report from the backup host for more than 1 h
+              runbook: docs/deployment/ALERTS.md#storeplixbackupreportmissing

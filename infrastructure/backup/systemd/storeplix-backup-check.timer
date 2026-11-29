@@ -1,0 +1,12 @@
+# Store Plix Phase 9b (PHASE-9B-CONTRACT §3.2, P9B-4). Enable: systemctl enable --now storeplix-backup-check.timer
+[Unit]
+Description=Store Plix pgBackRest archive check (schedule)
+
+[Timer]
+OnCalendar=*-*-* *:17:00
+Persistent=true
+RandomizedDelaySec=0
+Unit=storeplix-backup-check.service
+
+[Install]
+WantedBy=timers.target
