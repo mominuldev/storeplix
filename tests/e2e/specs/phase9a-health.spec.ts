@@ -79,11 +79,11 @@ test('degraded: status line → page → banner, Pathao card, queues, alert rule
   await expect(banner).toContainText('0 down');
   await expect(banner.getByRole('link', { name: 'View incident' })).toBeVisible();
 
-  // Groups in Figma order; Gotenberg hidden (driver is not gotenberg).
+  // Groups in Figma order; Gotenberg hidden (driver is not gotenberg); Backups only with BACKUPS_MONITORED=true (9b, P9B-10).
   const groups = ['Platform services', 'Couriers', 'Payment gateways', 'Messaging, feeds & services'];
   for (const g of groups) await expect(page.getByRole('region', { name: g })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Gotenberg' })).toHaveCount(0);
-  await expect(page.getByRole('region', { name: 'Platform services' }).getByRole('article')).toHaveCount(7);
+  await expect(page.getByRole('region', { name: 'Platform services' }).getByRole('article')).toHaveCount(process.env.BACKUPS_MONITORED === 'true' ? 8 : 7);
   await expect(page.getByRole('region', { name: 'Couriers' }).getByRole('article')).toHaveCount(3);
   await expect(page.getByRole('region', { name: 'Payment gateways' }).getByRole('article')).toHaveCount(3);
   await expect(page.getByRole('region', { name: 'Messaging, feeds & services' }).getByRole('article')).toHaveCount(6);
@@ -109,9 +109,9 @@ test('degraded: status line → page → banner, Pathao card, queues, alert rule
   await expect(qcard).toContainText('1 over 5 min');
   await expect(qcard).toContainText(/Failed jobs · 24 h: \d+/);
 
-  // Alert rules (2150:10861): seven, Queue wait firing on tracking, Database CPU "No data", the rest OK.
+  // Alert rules (2150:10861): ten (seven from 9a + three backup rules from 9b), Queue wait firing on tracking, Database CPU "No data", the rest OK.
   const rules = page.getByRole('list', { name: 'Alert rules' }).getByRole('listitem');
-  await expect(rules).toHaveCount(7);
+  await expect(rules).toHaveCount(10);
   await expect(rules.filter({ hasText: 'Queue wait' })).toContainText('Firing · tracking');
   await expect(rules.filter({ hasText: 'Database CPU' })).toContainText('No data');
   await expect(rules.filter({ hasText: 'API 5xx rate' })).toContainText('OK');
