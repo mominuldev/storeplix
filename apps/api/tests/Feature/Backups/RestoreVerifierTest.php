@@ -15,7 +15,7 @@ use Tests\TestCase;
 /**
  * PHASE-9B §8.2 (P9B-15): the `backups:verify-restore` checks against a Postgres fixture (the test database stands in
  * for the restored copy; the command itself refuses the default connection — BackupsCommandsTest). Each check passes
- * on a seeded database and fails when forced. Role / RLS / isolation checks need the api-rls setup.
+ * on a seeded database; RLS data needs the api-rls setup. Forced failures as the superuser: RestoreVerifierSuperuserTest.
  */
 #[Group('backups')]
 class RestoreVerifierTest extends TestCase
@@ -68,6 +68,17 @@ class RestoreVerifierTest extends TestCase
         }
     }
 
+    /** A role problem is a failure, never a pass: without the role the isolation check proved nothing. */
+    public function test_isolation_fails_when_the_restore_user_cannot_act_as_the_app_role(): void
+    {
+        $this->requireRls();
+        $this->twoTenantsWithOrders();
+        $this->assertFalse((bool) DB::connection((string) config('tenancy.owner_connection'))
+            ->selectOne("select pg_has_role(current_user, 'storeplix_app', 'MEMBER') as m")->m);
+        $check = $this->checks(CarbonImmutable::now()->addMinute())['tenant_reads_isolated'];
+        $this->assertSame(['key' => 'tenant_reads_isolated', 'passed' => false, 'detail' => 'Restore user cannot act as the app role'], $check);
+    }
+
     public function test_row_counts_target_and_media_with_data(): void
     {
         $this->requireRls();
@@ -76,12 +87,6 @@ class RestoreVerifierTest extends TestCase
         foreach (['row_counts_sane', 'latest_row_before_target', 'rls_enabled', 'roles_present'] as $key) {
             $this->assertTrue($c[$key]['passed'], $key.': '.$c[$key]['detail']);
         }
-        // check 6 switches to the app role: the drill's restore user is a superuser / member of storeplix_app; the CI
-        // owner role is not, so the check reports that instead of passing.
-        $member = (bool) DB::connection((string) config('tenancy.owner_connection'))->selectOne("select pg_has_role(current_user, 'storeplix_app', 'MEMBER') as m")->m;
-        $member
-            ? $this->assertTrue($c['tenant_reads_isolated']['passed'], (string) $c['tenant_reads_isolated']['detail'])
-            : $this->assertSame('Restore user cannot act as the app role', $c['tenant_reads_isolated']['detail']);
         $late = $this->checks(CarbonImmutable::now()->subHour())['latest_row_before_target'];
         $this->assertFalse($late['passed']);
         $this->assertStringStartsWith('Newest order', (string) $late['detail']);

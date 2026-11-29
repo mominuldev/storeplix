@@ -132,7 +132,7 @@ class AdminBackupsTest extends TestCase
         $policy = $data['policy'];
         $this->assertSame(['mode', 'schedule', 'timezone', 'retention_days', 'encryption', 'repository', 'targets', 'drill_interval_days',
             'drill_overdue_after_days', 'report_interval_minutes', 'thresholds', 'object_storage', 'redis'], array_keys($policy));
-        $this->assertSame(['full' => 'Sunday 02:00', 'differential' => 'Daily 02:00 except Sunday', 'wal_archive_timeout_seconds' => 60], $policy['schedule']);
+        $this->assertSame(['full' => 'Sunday 02:00', 'differential' => 'Daily 02:00 except Sunday', 'wal_archive_timeout_seconds' => 30], $policy['schedule']);
         $this->assertSame(['type' => 's3', 'bucket' => 'storeplix-backups-prod', 'region' => 'ap-southeast-1'], $policy['repository']);
         $this->assertSame(['rpo_seconds' => 300, 'rto_seconds' => 3600], $policy['targets']);
         $this->assertSame(['base_backup_max_age_hours' => 26, 'wal_max_lag_minutes' => 10], $policy['thresholds']);

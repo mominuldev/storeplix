@@ -7,9 +7,11 @@ namespace App\Domain\Backups\Restore;
 use App\Domain\Tenancy\Database\RlsPolicies;
 use App\Domain\Tenancy\Database\RlsTables;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -20,6 +22,9 @@ use Throwable;
  */
 class RestoreVerifier
 {
+    /** Session settings of `backups:verify-restore`, next to read-only. */
+    public const SESSION = ['statement_timeout' => '60s'];
+
     /** Sequences created outside a column (`CREATE SEQUENCE … ` in the migrations) → the column they number. */
     public const OWNER_ROLE = 'storeplix_owner';
 
@@ -35,11 +40,22 @@ class RestoreVerifier
         private readonly ?ConnectionInterface $compare = null,
     ) {}
 
-    /** Session guards for the command: read-only by default, 60 s per statement. */
+    /** Session guards for the command: read-only, 60 s per statement; they survive a reconnect (RestoreConnection). */
     public function prepare(): void
     {
-        $this->db->statement('SET default_transaction_read_only = on');
-        $this->db->statement("SET statement_timeout = '60s'");
+        if (! $this->guarded() && $this->db instanceof Connection) {
+            RestoreConnection::readOnly($this->db, self::SESSION);
+        }
+        if (! $this->guarded()) { // e.g. a pooler that drops the connection options
+            throw new RuntimeException('The restore session is not read-only with a statement timeout.');
+        }
+    }
+
+    private function guarded(): bool
+    {
+        $now = $this->db->table('pg_settings')->whereIn('name', ['default_transaction_read_only', 'statement_timeout'])->pluck('setting', 'name');
+
+        return $now->get('default_transaction_read_only') === 'on' && (int) $now->get('statement_timeout') === 60000;
     }
 
     /** @return list<array{key: string, passed: bool, detail: string|null}> */

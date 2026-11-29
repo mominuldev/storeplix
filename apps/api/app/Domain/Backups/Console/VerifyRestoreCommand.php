@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Backups\Console;
 
 use App\Domain\Backups\Restore\RestoreConnection;
+use App\Domain\Backups\Restore\RestoreRefused;
 use App\Domain\Backups\Restore\RestoreVerifier;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
@@ -13,7 +14,8 @@ use Throwable;
 
 /**
  * PHASE-9B §8.2 (P9B-15, S374) `backups:verify-restore {--connection=pgsql_restore} {--target=} {--compare-connection=}
- * {--json}` — run by restore-drill.sh against the scratch copy. Refuses the default (production) connection; the
+ * {--json}` — run by restore-drill.sh against the scratch copy. Refuses the production database (by
+ * configuration and by a live check of the servers, RestoreConnection); the
  * session is read-only with a 60 s statement timeout. Prints the checks (`--json`: `{passed, checks}` on stdout) and
  * exits 1 when any check failed. `api_boots` and `within_rto` come from the script and the API.
  */
@@ -32,7 +34,7 @@ class VerifyRestoreCommand extends Command
 
             return self::FAILURE;
         }
-        if (config("database.connections.{$name}.driver") !== 'pgsql') {
+        if (RestoreConnection::driver($name) !== 'pgsql') {
             $this->error('backups:verify-restore needs a PostgreSQL connection.');
 
             return self::FAILURE;
@@ -48,11 +50,16 @@ class VerifyRestoreCommand extends Command
             }
         }
         $compare = is_string($this->option('compare-connection')) && $this->option('compare-connection') !== ''
-            ? DB::connection((string) $this->option('compare-connection')) : null;
+            ? (string) $this->option('compare-connection') : null;
 
-        $verifier = new RestoreVerifier(DB::connection($name), $target, $compare);
         try {
+            $db = RestoreConnection::open($name, RestoreVerifier::SESSION, $compare);
+            $verifier = new RestoreVerifier($db, $target, $compare !== null ? DB::connection($compare) : null);
             $verifier->prepare();
+        } catch (RestoreRefused $e) {
+            $this->error($e->getMessage());
+
+            return self::FAILURE;
         } catch (Throwable) {
             $this->error('Could not connect to the restored database.');
 

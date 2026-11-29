@@ -76,7 +76,9 @@ class BackupHealth
         $newestSnapshot = $snapshots !== [] ? end($snapshots) : BackupsDb::query(BackupStatusReport::class)->orderByDesc('reported_at')->first();
 
         $configured = $newestRun !== null || $lastDrill !== null || $newestSnapshot !== null;
-        $times = array_filter([$newestRun?->created_at, $lastDrill?->created_at, $newestSnapshot?->reported_at]);
+        // pgbackrest: only the backup host's own reports count. A drill comes from another machine (the drill VM), so it
+        // must not make a silent backup host look fresh. Managed mode reports nothing but drills, so they count there.
+        $times = array_filter([$newestRun?->created_at, self::mode() === 'managed' ? $lastDrill?->created_at : null, $newestSnapshot?->reported_at]);
         $reportedAt = null;
         foreach ($times as $t) {
             $reportedAt = $reportedAt === null || $t->gt($reportedAt) ? CarbonImmutable::instance($t) : $reportedAt;
@@ -151,9 +153,8 @@ class BackupHealth
         if ($passed === null) {
             $degraded[] = 'No restore drill yet';
         } else {
-            $days = self::drillAgeDays($passed, $now);
-            if ($days > self::drillOverdueDays()) {
-                $degraded[] = 'Restore drill overdue ('.$days.' days)';
+            if (self::drillOverdue($passed, $now)) {
+                $degraded[] = 'Restore drill overdue ('.self::drillAgeDays($passed, $now).' days)';
             }
         }
         if ($f['last_drill'] !== null && $f['last_drill']->result === 'failed') {
@@ -185,7 +186,13 @@ class BackupHealth
         ];
     }
 
-    /** Whole days since a drill finished. */
+    /** Older than the threshold in exact seconds, like the Prometheus rule (exactly 35 d is not overdue, 1 s more is). */
+    public static function drillOverdue(RestoreDrill $drill, CarbonImmutable $now, ?int $days = null): bool
+    {
+        return $now->getTimestamp() - $drill->finished_at->getTimestamp() > ($days ?? self::drillOverdueDays()) * 86400;
+    }
+
+    /** Whole days since a drill finished (display only: the threshold is drillOverdue()). */
     public static function drillAgeDays(RestoreDrill $drill, CarbonImmutable $now): int
     {
         return intdiv(max(0, $now->getTimestamp() - $drill->finished_at->getTimestamp()), 86400);
@@ -226,7 +233,7 @@ class BackupHealth
         }
         $data = BackupFakeFlag::wal($now);
         $live = $data !== null;
-        if ($data === null && config('backups.wal_source', 'auto') === 'auto' && BackupsDb::pgsql()) {
+        if ($data === null && config('backups.wal_source', 'auto') === 'auto' && $this->liveWal()) {
             $data = $this->live();
             $live = $data !== null;
         }
@@ -274,11 +281,21 @@ class BackupHealth
         return ['state' => $state, 'last_archived_at' => $archived, 'lag_seconds' => $lag, 'failures_24h' => $failures, 'last_failure_message' => $message];
     }
 
+    protected function liveWal(): bool
+    {
+        return BackupsDb::pgsql();
+    }
+
+    protected function archiverRow(): ?object
+    {
+        return BackupsDb::connection()->selectOne("select last_archived_wal, last_archived_time, failed_count, last_failed_wal, last_failed_time, current_setting('archive_mode') as archive_mode from pg_stat_archiver");
+    }
+
     /** @return array{archive_mode: string|null, last_archived_at: CarbonImmutable|null, last_archived_wal: string|null, failed_count: int|null, last_failed_at: CarbonImmutable|null, last_failed_wal: string|null}|null */
     protected function live(): ?array
     {
         try {
-            $row = BackupsDb::connection()->selectOne("select last_archived_wal, last_archived_time, failed_count, last_failed_wal, last_failed_time, current_setting('archive_mode') as archive_mode from pg_stat_archiver");
+            $row = $this->archiverRow();
         } catch (Throwable) {
             return null;
         }
@@ -357,7 +374,9 @@ class BackupHealth
         }
         $out['backup_last_success_timestamp_seconds'] = $success;
         $out['backup_last_run_failed'] = $failed;
-        $out['backup_last_report_timestamp_seconds'] = $f['reported_at'] !== null ? [[[], (float) $f['reported_at']->getTimestamp()]] : [];
+        // Managed mode without snapshots reports monthly drills only: no gauge, or "report missing" would fire for weeks.
+        $reports = $f['mode'] === 'pgbackrest' || $f['newest_snapshot'] !== null;
+        $out['backup_last_report_timestamp_seconds'] = $reports && $f['reported_at'] !== null ? [[[], (float) $f['reported_at']->getTimestamp()]] : [];
         $out['wal_last_archived_timestamp_seconds'] = $f['wal']['last_archived_at'] !== null ? [[[], (float) $f['wal']['last_archived_at']->getTimestamp()]] : [];
         $out['wal_archive_failing'] = $f['wal']['state'] !== 'unknown' ? [[[], in_array($f['wal']['state'], ['failing', 'off'], true) ? 1.0 : 0.0]] : [];
         $out['backup_repo_size_bytes'] = $f['newest_snapshot'] !== null ? [[[], (float) $f['newest_snapshot']->repo_size_bytes]] : [];

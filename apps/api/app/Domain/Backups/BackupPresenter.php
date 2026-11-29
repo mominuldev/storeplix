@@ -121,11 +121,7 @@ final class BackupPresenter
         $last = $f['last_drill'];
         $passed = $f['last_passed_drill'];
         $now = $f['now'];
-        $overdue = null;
-        if ($passed !== null) {
-            $days = BackupHealth::drillAgeDays($passed, $now);
-            $overdue = $days > BackupHealth::drillOverdueDays() ? $days : null;
-        }
+        $overdue = $passed !== null && BackupHealth::drillOverdue($passed, $now) ? BackupHealth::drillAgeDays($passed, $now) : null;
         $wal = $f['wal'];
 
         return [
@@ -181,7 +177,7 @@ final class BackupPresenter
             'schedule' => [
                 'full' => (string) ($c['schedule']['full'] ?? 'Sunday 02:00'),
                 'differential' => (string) ($c['schedule']['differential'] ?? 'Daily 02:00 except Sunday'),
-                'wal_archive_timeout_seconds' => (int) ($c['schedule']['wal_archive_timeout_seconds'] ?? 60),
+                'wal_archive_timeout_seconds' => (int) ($c['schedule']['wal_archive_timeout_seconds'] ?? 30),
             ],
             'timezone' => (string) ($c['timezone'] ?? 'Asia/Dhaka'),
             'retention_days' => (int) ($c['retention_days'] ?? 14),

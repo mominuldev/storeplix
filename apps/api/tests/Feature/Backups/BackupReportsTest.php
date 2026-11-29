@@ -4,14 +4,23 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Backups;
 
+use App\Domain\Backups\BackupReports;
+use App\Domain\Backups\BackupText;
 use App\Domain\Backups\Models\BackupRun;
 use App\Domain\Backups\Models\BackupStatusReport;
 use App\Domain\Backups\Models\RestoreDrill;
+use App\Domain\Observability\Alerts\AlertRules;
+use Carbon\Carbon;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use Tests\Support\BackupFixtures;
 use Tests\Support\ForksRaces;
 use Tests\Support\ObservabilityFixtures;
 use Tests\TestCase;
@@ -26,7 +35,7 @@ use Tests\TestCase;
 #[Group('security')]
 class BackupReportsTest extends TestCase
 {
-    use ForksRaces, ObservabilityFixtures, RefreshDatabase;
+    use BackupFixtures, ForksRaces, ObservabilityFixtures, RefreshDatabase;
 
     private const TOKEN = 'backup-report-token-0123456789abcdef012345';
 
@@ -34,6 +43,17 @@ class BackupReportsTest extends TestCase
     {
         parent::setUp();
         config(['backups.report_token' => self::TOKEN]);
+        // A fixed clock (A7): bodies are built from now() more than once per test, and a second boundary between two
+        // calls made "the same time again" a newer snapshot.
+        CarbonImmutable::setTestNow(CarbonImmutable::now()->startOfSecond());
+        Carbon::setTestNow(CarbonImmutable::now());
+    }
+
+    protected function tearDown(): void
+    {
+        CarbonImmutable::setTestNow();
+        Carbon::setTestNow();
+        parent::tearDown();
     }
 
     /** @param array<string, mixed> $body */
@@ -346,6 +366,209 @@ class BackupReportsTest extends TestCase
         $this->assertStringNotContainsString('unique-error-text-123', $raw);
         $this->assertStringNotContainsString(self::TOKEN, $raw);
         $this->assertSame('full', $lines[0]['context']['kind'] ?? $lines[0]['kind'] ?? null);
+    }
+
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function secretShapes(): array
+    {
+        $passphrase = 'q7Zt+pLw3/XcVb9NmKj2HgFdSaPoIuYtReWq1AsDfGhJkLzXcVbNm5QwErTyUiOp'; // 64 base64 characters
+        $pw = 'Hunter2pw';
+
+        return [
+            'url, empty user' => ["connect redis://:{$pw}@cache:6379/0 failed", $pw],
+            'url, slash in password' => ["postgres://u:a/{$pw}@db-1/storeplix", $pw],
+            'url, at in password (tail)' => ["postgres://u:first@{$pw}@db-1/storeplix", $pw],
+            'url, at in user' => ["postgres://me@srv:{$pw}@db-1/storeplix", $pw],
+            'json' => ['{"user":"app","password":"'.$pw.'","host":"db-1"}', $pw],
+            'json, escaped quote in value' => ['{"password":"a\\"'.$pw.'"}', $pw],
+            'json inside json' => ['{\\"password\\":\\"two '.$pw.'\\"}', $pw],
+            'php array' => ["['password' => 'two {$pw}']", $pw],
+            'option, space' => ["psql --password {$pw} --host db-1", $pw],
+            'option, equals' => ["psql --password=a,{$pw} --host db-1", $pw],
+            'header, bearer' => ["LABEL_TOKEN: Bearer {$pw}", $pw],
+            'header, basic' => ["LABEL_TOKEN: Basic {$pw}", $pw],
+            'passphrase, bare' => ["wrong passphrase {$passphrase} given", $passphrase],
+            'passphrase, after =' => ["X={$passphrase}", $passphrase],
+            'control character inside a key word' => ["pass\x01word={$pw}", $pw],
+        ];
+    }
+
+    #[DataProvider('secretShapes')]
+    public function test_every_secret_shape_is_redacted(string $text, string $secret): void
+    {
+        $clean = (string) BackupText::clean($text, 500);
+        $this->assertStringNotContainsString($secret, $clean);
+        $this->assertStringContainsString('[redacted]', $clean);
+        // also when the secret sits across the truncation point: redact first, then cut
+        $cut = (string) BackupText::clean(str_repeat('x ', 45).$text, 100);
+        $this->assertStringNotContainsString(substr($secret, 0, 5), $cut);
+    }
+
+    public function test_ordinary_text_stays_readable(): void
+    {
+        foreach ([
+            'ERROR: [082]: WAL segment 00000001000000A3000000B9 was not archived before the 60000ms timeout',
+            'ERROR: [037]: backup command requires option: repo1-cipher-pass',
+            "unable to load info file '/backup/storeplix/backup.info'",
+            'new backup label = 20261129-200001F_20261130-200001D',
+            'git 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b',
+            'sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+            'GET https://s3.example.com:9000/bucket/archive?list=1 returned 503',
+            'ops@example.com, see https://s3.example.com/bucket',
+            'FATAL: password authentication failed for user "storeplix"',
+            '/var/lib/pgbackrest/archive/storeplix/16-1/0000000100000000/000000010000000000000003',
+            'psql --no-password --host db-1: 11 checks passed: ok',
+        ] as $text) {
+            $this->assertSame($text, BackupText::clean($text, 500));
+        }
+    }
+
+    public function test_redaction_fails_closed_and_stays_fast(): void
+    {
+        $start = hrtime(true);
+        foreach (['secretkeypass', 'key', 'a://b:', '--key', 'password="', '\\', 'password=\\"', 'A'] as $unit) {
+            BackupText::clean(str_repeat($unit, intdiv(2000, strlen($unit))), 200);
+        }
+        $this->assertLessThan(2.0, (hrtime(true) - $start) / 1e9);
+
+        $limits = ['pcre.backtrack_limit' => ini_get('pcre.backtrack_limit'), 'pcre.jit' => ini_get('pcre.jit')];
+        ini_set('pcre.jit', '0');
+        ini_set('pcre.backtrack_limit', '1');
+        try {
+            $clean = BackupText::clean('notes: zz password=Hunter2pw zz', 200);
+        } finally {
+            foreach ($limits as $key => $value) {
+                ini_set($key, (string) $value);
+            }
+        }
+        $this->assertSame('[redacted]', $clean, 'a pattern that cannot run redacts everything');
+    }
+
+    public function test_started_at_is_at_most_7_days_before_finished_at(): void
+    {
+        $finish = CarbonImmutable::now()->subMinute();
+        $z = fn (CarbonImmutable $t) => $t->toIso8601ZuluString();
+        foreach (['runs', 'drills'] as $path) {
+            $send = fn (CarbonImmutable $start, string $id) => $this->report($path, ['run_id' => 'span:'.$path.':'.$id, 'started_at' => $z($start), 'finished_at' => $z($finish),
+                'target_time' => $z($start->subHour())] + ($path === 'runs' ? $this->runBody() : $this->drillBody()));
+            $send($finish->subSeconds(7 * 86400), 'exact')->assertCreated();
+            $send($finish->subSeconds(7 * 86400 + 1), 'over')->assertStatus(422)->assertJsonPath('error.code', 'validation_failed')
+                ->assertJsonValidationErrors(['started_at'], 'error.details');
+            // QA: year 1000 overflowed the int column (500 on Postgres)
+            foreach (['1000-01-01T00:00:00Z', '1970-01-01T00:00:00Z', '0000-01-01T00:00:00Z'] as $i => $old) {
+                $this->report($path, ['run_id' => "span:{$path}:old-{$i}", 'started_at' => $old, 'target_time' => $old] + ($path === 'runs' ? $this->runBody() : $this->drillBody()))
+                    ->assertStatus(422)->assertJsonValidationErrors(['started_at'], 'error.details');
+            }
+        }
+        $this->assertSame(1, BackupRun::query()->count());
+        $this->assertSame(1, RestoreDrill::query()->count());
+    }
+
+    public function test_times_must_be_rfc3339_and_text_single_line(): void
+    {
+        $this->report('runs', $this->runBody(['finished_at' => 'now']))->assertStatus(422)->assertJsonValidationErrors(['finished_at'], 'error.details');
+        foreach (['0000-01-01T00:00:00Z', '20000-01-01T00:00:00Z', '2026-11-29', '2026-02-30T00:00:00Z', 'yesterday'] as $bad) {
+            $this->report('drills', $this->drillBody(['target_time' => $bad]))->assertStatus(422)->assertJsonValidationErrors(['target_time'], 'error.details');
+            $this->report('status', $this->statusBody(['earliest_recovery_at' => $bad]))->assertStatus(422)->assertJsonValidationErrors(['earliest_recovery_at'], 'error.details');
+            $this->report('status', $this->statusBody(['archiver' => ['last_failed_at' => $bad]]))->assertStatus(422)->assertJsonValidationErrors(['archiver.last_failed_at'], 'error.details');
+        }
+        $this->report('runs', $this->runBody(['tool_version' => "2.5\0x"]))->assertStatus(422)->assertJsonValidationErrors(['tool_version'], 'error.details');
+        $this->report('drills', $this->drillBody(['release' => "ab\0c"]))->assertStatus(422)->assertJsonValidationErrors(['release'], 'error.details');
+        // offsets and fractions are RFC 3339 too
+        $this->report('runs', $this->runBody(['finished_at' => CarbonImmutable::now()->subMinute()->setTimezone('Asia/Dhaka')->format('Y-m-d\TH:i:s.vP')]))->assertCreated();
+    }
+
+    /** S7: a numeric string is not an integer, so it cannot slip past the sign and sum rules. */
+    public function test_integers_must_be_json_integers(): void
+    {
+        foreach (['-5', '5', 5.5, true] as $bad) {
+            $this->report('runs', $this->runBody(['size_bytes' => $bad]))->assertStatus(422)->assertJsonValidationErrors(['size_bytes'], 'error.details');
+        }
+        foreach (['restore_seconds', 'wal_replay_seconds', 'verify_seconds', 'total_seconds'] as $key) {
+            $this->report('drills', $this->drillBody(['durations' => [$key => '1000'] + ['total_seconds' => 1000]]))
+                ->assertStatus(422)->assertJsonValidationErrors(["durations.{$key}"], 'error.details');
+        }
+        foreach (['size_bytes', 'full_count', 'differential_count', 'wal_size_bytes'] as $key) {
+            $this->report('status', $this->statusBody(['repository' => [$key => '3'] + $this->statusBody()['repository']]))
+                ->assertStatus(422)->assertJsonValidationErrors(["repository.{$key}"], 'error.details');
+        }
+        $this->report('status', $this->statusBody(['repository' => ['full_count' => 2147483648] + $this->statusBody()['repository']]))->assertStatus(422);
+        $this->report('status', $this->statusBody(['archiver' => ['failed_count' => '3']]))->assertStatus(422)->assertJsonValidationErrors(['archiver.failed_count'], 'error.details');
+        $this->assertSame(0, BackupRun::query()->count() + RestoreDrill::query()->count() + BackupStatusReport::query()->count());
+        $this->report('runs', $this->runBody(['size_bytes' => PHP_INT_MAX]))->assertCreated()->assertJsonPath('data.size_bytes', PHP_INT_MAX);
+    }
+
+    /** A5: only a drill with every mandatory check counts as passed. */
+    public function test_an_incomplete_passed_drill_is_stored_as_failed_and_stays_overdue(): void
+    {
+        $this->monitorBackups();
+        $this->addRun('full', 'succeeded', 3600);
+        $this->addSnapshot(60);
+        $this->addDrill('passed', 41);
+        $overdue = fn () => app(AlertRules::class)->compute()['restore_drill_overdue']['state'];
+        $this->assertSame('firing', $overdue());
+        $all = $this->drillBody()['checks'];
+        $without = fn (string $key) => array_values(array_filter($all, fn (array $c) => $c['key'] !== $key));
+
+        $file = $this->captureJsonLog();
+        $body = $this->drillBody(['run_id' => 'drill:no-checks', 'checks' => [], 'notes' => 'unique-note-text-77']);
+        $first = $this->report('drills', $body)->assertCreated()
+            ->assertJsonPath('data.result', 'failed')->assertJsonPath('data.checks_passed', 1)->assertJsonPath('data.checks_total', 1);
+        $this->assertSame(['within_rto'], array_column($first->json('data.checks'), 'key'), 'no made-up rows');
+        $this->report('drills', $body)->assertOk()->assertJsonPath('data.result', 'failed');
+        $this->assertSame($first->json('data'), $this->report('drills', $this->drillBody(['run_id' => 'drill:no-checks']))->assertOk()->json('data'), 'a complete replay changes nothing');
+        $this->assertCount(1, $this->linesWithMessage($file, 'backup.drill_incomplete'));
+        $this->assertStringNotContainsString('unique-note-text-77', (string) file_get_contents($file));
+
+        foreach (array_diff(array_keys(RestoreDrill::CHECKS), ['media_references_resolve', 'within_rto']) as $key) {
+            $this->report('drills', $this->drillBody(['run_id' => 'drill:missing:'.$key, 'checks' => $without($key)]))
+                ->assertCreated()->assertJsonPath('data.result', 'failed')->assertJsonPath('data.checks_passed', 11)->assertJsonPath('data.checks_total', 11);
+        }
+        $this->assertSame('firing', $overdue(), 'incomplete drills do not clear the rule');
+
+        $this->report('drills', $this->drillBody(['run_id' => 'drill:no-media', 'checks' => $without('media_references_resolve')]))
+            ->assertCreated()->assertJsonPath('data.result', 'passed')->assertJsonPath('data.checks_total', 11);
+        $this->assertSame('ok', $overdue());
+    }
+
+    /** A8: a drill number already taken is never reported as a replay (200) or as a missing row (404). */
+    public function test_a_drill_number_conflict_is_not_a_replay(): void
+    {
+        $db = DB::connection();
+        if ($db->getDriverName() === 'pgsql') {
+            $taken = (int) $this->report('drills', $this->drillBody(['run_id' => 'drill:number:1']))->assertCreated()->json('data.number');
+            // A sequence one behind the table (e.g. after a bad restore): the next free number is used.
+            // RLS: the app role may not setval(); the admin role may insert the colliding row.
+            $this->platformTable('restore_drills')->insert(['id' => strtolower((string) Str::ulid()), 'run_id' => 'drill:number:2', 'number' => $taken + 1]
+                + (array) $this->platformTable('restore_drills')->where('number', $taken)->first());
+            $this->report('drills', $this->drillBody(['run_id' => 'drill:number:3']))->assertCreated()->assertJsonPath('data.number', $taken + 2);
+
+            return;
+        }
+        // sqlite numbers are max + 1, so force every attempt to collide: an error, not a 404 or a 200.
+        $this->report('drills', $this->drillBody(['run_id' => 'drill:number:1']))->assertCreated();
+        DB::statement('create trigger drill_number_taken before insert on restore_drills begin select raise(abort, \'UNIQUE constraint failed: restore_drills.number\'); end');
+        $this->assertThrows(fn () => app(BackupReports::class)->drill($this->drillBody(['run_id' => 'drill:number:2'])), UniqueConstraintViolationException::class);
+        $this->report('drills', $this->drillBody(['run_id' => 'drill:number:2']))->assertStatus(500);
+        $this->assertSame(1, RestoreDrill::query()->count());
+    }
+
+    /** Postgres race: different drills at once → one row and one number each. */
+    #[Group('race')]
+    public function test_concurrent_drills_with_different_run_ids_get_distinct_numbers(): void
+    {
+        $this->requirePostgresRace();
+        try {
+            $body = $this->drillBody();
+            $results = $this->parallel(6, fn (int $i) => $this->report('drills', ['run_id' => 'drill:race:number:'.$i] + $body)->status());
+            $this->assertSame(array_fill(0, 6, 201), $results);
+            $rows = $this->platformTable('restore_drills')->get(['run_id', 'number']);
+            $this->assertCount(6, $rows);
+            $this->assertCount(6, $rows->pluck('run_id')->unique());
+            $this->assertCount(6, $rows->pluck('number')->unique());
+        } finally {
+            $this->raceCleanup();
+        }
     }
 
     /** Postgres race (S367): the same run and drill reported concurrently → one row each. */

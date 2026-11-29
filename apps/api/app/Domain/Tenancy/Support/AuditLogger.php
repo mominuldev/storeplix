@@ -109,6 +109,8 @@ class AuditLogger
      * @param  bool|null  $platform  PHASE-8-1 P8-8: true = the actor acts as Storeplix staff (`actor_type: platform_user`,
      *                               `meta.platform_role`); null = inferred: the actor is the signed-in user on an
      *                               `admin` or `impersonation` session surface
+     * @param  string|null  $connection  PHASE-9B §8.4: write on this connection (a console tool on the platform connection,
+     *                                   in one transaction with its other rows); null = the default connection
      */
     public function log(
         string $action,
@@ -118,6 +120,7 @@ class AuditLogger
         string|false|null $tenantId = null,
         bool $system = false,
         ?bool $platform = null,
+        ?string $connection = null,
     ): AuditLog {
         $requestUser = $system ? null : $this->request?->user();
         if (! $system) {
@@ -132,7 +135,7 @@ class AuditLogger
         // PHASE-8-4 §3: an external API request has no user; its API key is the actor (actor_id = key id).
         $apiKey = ($system || $actor !== null) ? null : CurrentApiKey::current();
 
-        return AuditLog::query()->create([
+        return AuditLog::on($connection)->create([
             'tenant_id' => $tenantId === false ? null : ($tenantId ?? $this->context->id()),
             'actor_type' => $actor ? ($platform ? 'platform_user' : 'user') : ($apiKey !== null ? 'api_key' : 'system'),
             'actor_id' => $actor?->getAuthIdentifier() ?? $apiKey?->id,

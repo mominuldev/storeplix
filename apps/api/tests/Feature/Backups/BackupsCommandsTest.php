@@ -58,9 +58,14 @@ class BackupsCommandsTest extends TestCase
         if ($this->scratch !== null) {
             DB::purge('pgsql_restore');
             @unlink($this->scratch);
-            File::deleteDirectory(dirname($this->scratch).'/export');
+            File::deleteDirectory($this->out());
         }
         parent::tearDown();
+    }
+
+    private function out(): string
+    {
+        return sys_get_temp_dir().'/storeplix-export-test-'.getmypid();
     }
 
     /** @return array{0: string, 1: list<string>} */
@@ -89,16 +94,34 @@ class BackupsCommandsTest extends TestCase
         $this->assertSame('down', $status);
         $this->assertSame(['Last backup 31 h ago', 'WAL archiving failing · 37 failures in 24 h'], $reasons);
 
+        $archived = now()->startOfMinute()->subMinutes(47);
+        $newest = BackupStatusReport::query()->orderByDesc('reported_at')->first();
+        $this->assertLessThanOrEqual(60, abs($newest->latest_recovery_at->diffInSeconds($archived)), 'no restore point after the last archived WAL');
+        $this->assertFakeSnapshotsAreConsistent();
+
         $this->artisan('backups:fake', ['--scenario' => 'never'])->assertSuccessful();
         $this->assertSame(['unknown', ['No backup report yet']], $this->evaluate());
         $this->assertFalse(BackupFakeFlag::exists());
 
         $this->artisan('backups:fake', ['--scenario' => 'healthy'])->assertSuccessful();
         $this->assertTrue(BackupFakeFlag::exists());
+        $this->assertFakeSnapshotsAreConsistent();
+        foreach (RestoreDrill::query()->where('result', 'passed')->get() as $drill) {
+            $this->assertSame([], array_diff(RestoreDrill::MANDATORY_CHECKS, array_column($drill->checks, 'key')), 'passed drills are complete');
+        }
         $this->artisan('backups:fake', ['--clear' => true])->assertSuccessful();
         $this->assertSame(0, BackupRun::query()->count() + RestoreDrill::query()->count() + BackupStatusReport::query()->count());
         $this->assertFalse(BackupFakeFlag::exists());
         $this->artisan('backups:fake', ['--scenario' => 'chaos'])->assertFailed();
+    }
+
+    private function assertFakeSnapshotsAreConsistent(): void
+    {
+        foreach (BackupStatusReport::query()->get() as $s) {
+            $this->assertLessThanOrEqual(strtotime((string) $s->archiver['last_archived_at']), $s->latest_recovery_at->getTimestamp(), 'E5');
+            $this->assertLessThanOrEqual($s->reported_at->getTimestamp(), strtotime((string) $s->archiver['last_archived_at']));
+            $this->assertLessThanOrEqual($s->latest_recovery_at->getTimestamp(), $s->earliest_recovery_at->getTimestamp());
+        }
     }
 
     public function test_fake_refused_in_production_and_boot_refusals(): void
@@ -157,9 +180,44 @@ class BackupsCommandsTest extends TestCase
         config(['database.connections.pgsql_restore.host' => '10.9.8.7', 'database.connections.pgsql_restore.database' => 'storeplix_drill']);
         $this->assertNull(RestoreConnection::refusal('pgsql_restore'));
 
+        $this->assertNotNull(RestoreConnection::refusal('no_such_connection'));
+        config(['database.connections.pgsql_restore.host' => ['10.9.8.7', '10.9.8.8']]);
+        $this->assertStringContainsString('exactly one host', (string) RestoreConnection::refusal('pgsql_restore'));
+
         foreach ([$default, 'copy_of_default'] as $name) {
             $this->artisan('backups:verify-restore', ['--connection' => $name, '--json' => true])->assertFailed();
             $this->artisan('backups:export-tenant-rows', ['tenant' => strtolower((string) Str::ulid()), '--connection' => $name])->assertFailed();
+        }
+    }
+
+    /** A3 / S6: configuration only (no server): host aliases and URLs resolve before the comparison. */
+    public function test_restore_connection_sees_through_host_aliases_and_urls(): void
+    {
+        $pg = ['driver' => 'pgsql', 'port' => '5999', 'database' => 'prod', 'username' => 'u', 'password' => 'p'];
+        $default = fn (array $c) => config(['database.default' => 'a3_default', 'database.connections.a3_default' => $c + $pg]);
+        $why = function (array $c) use ($pg): ?string {
+            config(['database.connections.a3_restore' => $c + $pg]);
+
+            return RestoreConnection::refusal('a3_restore');
+        };
+        $original = config('database.default');
+        try {
+            $default(['host' => '127.0.0.1']);
+            foreach (['localhost', 'LOCALHOST', 'localhost.', '0.0.0.0', '127.1', '::1', '[::1]', '0:0:0:0:0:0:0:1', (string) gethostname()] as $alias) {
+                $this->assertStringContainsString('same database', (string) $why(['host' => $alias]), $alias);
+            }
+            $this->assertStringContainsString('same database', (string) $why(['host' => '10.9.8.7', 'url' => 'postgres://x:y@localhost:5999/prod']), 'restore URL');
+            $this->assertNull($why(['host' => '127.0.0.1', 'port' => '6000']), 'a copy on another port');
+            $this->assertNull($why(['host' => '127.0.0.1', 'database' => 'copy']), 'a copy in another database');
+            $this->assertNull($why(['host' => '127.0.0.1', 'url' => 'pgsql://x:y@10.9.8.7:5999/prod']), 'the URL wins over the host');
+            $this->assertStringContainsString('malformed', (string) $why(['url' => 'pgsql:///x:y@:bad']));
+
+            $default(['host' => 'unused.invalid', 'port' => '1', 'database' => 'laravel', 'url' => 'postgresql://x:y@127.0.0.1:5999/prod']);
+            $this->assertStringContainsString('same database', (string) $why(['host' => 'localhost']), 'default by DB_URL');
+            $default(['host' => null, 'write' => ['host' => ['10.1.1.1']], 'read' => ['host' => ['127.0.0.1']]]);
+            $this->assertStringContainsString('same database', (string) $why(['host' => '::1']), 'the default\'s read host');
+        } finally {
+            config(['database.default' => $original]);
         }
     }
 
@@ -198,7 +256,7 @@ class BackupsCommandsTest extends TestCase
     public function test_export_tenant_rows_one_tenant_in_fk_order(): void
     {
         $ids = $this->scratchCopy();
-        $out = dirname($this->scratch).'/export';
+        $out = $this->out();
         $this->artisan('backups:export-tenant-rows', ['tenant' => $ids['a'], '--connection' => 'pgsql_restore', '--out' => $out,
             '--tables' => ['order_items', 'orders', 'customers', 'stores'], '--target' => '2026-11-29T10:00:00Z'])->assertSuccessful();
         $manifest = json_decode((string) file_get_contents($out.'/manifest.json'), true);
@@ -226,16 +284,118 @@ class BackupsCommandsTest extends TestCase
         $this->artisan('backups:export-tenant-rows', ['tenant' => 'nope', '--connection' => 'pgsql_restore'])->assertFailed();
     }
 
+    /** S4: private from the first moment, never over an existing file. */
+    public function test_export_files_are_private_and_never_overwrite(): void
+    {
+        $ids = $this->scratchCopy();
+        $base = $this->out();
+        $run = fn (string $out) => $this->artisan('backups:export-tenant-rows', ['tenant' => $ids['a'], '--connection' => 'pgsql_restore', '--out' => $out, '--tables' => ['stores']]);
+        $mode = function (string $path): string {
+            clearstatcache();
+
+            return sprintf('%04o', fileperms($path) & 07777);
+        };
+        $before = umask(0022);
+        try {
+            // modes while the first file is being written (after the copy is read), not only at the end
+            $during = [];
+            DB::listen(function ($query) use (&$during, $base, $mode): void {
+                foreach (str_contains($query->sql, '"stores"') ? (glob($base.'/new/deep/*.csv') ?: []) : [] as $file) {
+                    $during[] = $mode($file);
+                }
+            });
+            $run($base.'/new/deep/')->assertSuccessful();
+            $this->assertNotSame([], $during);
+            $this->assertSame(['0600'], array_values(array_unique($during)));
+            foreach ([$base, $base.'/new', $base.'/new/deep'] as $dir) {
+                $this->assertSame('0700', $mode($dir), $dir);
+            }
+            foreach (['001_stores.csv', 'manifest.json'] as $file) {
+                $this->assertSame('0600', $mode($base.'/new/deep/'.$file));
+            }
+            $this->assertSame(0022, umask(), 'restored after a run');
+
+            $written = file_get_contents($base.'/new/deep/001_stores.csv');
+            $run($base.'/new/deep')->expectsOutputToContain('overwrite')->assertFailed();
+            $this->assertSame($written, file_get_contents($base.'/new/deep/001_stores.csv'));
+            $this->assertSame(0022, umask(), 'restored after a refusal');
+
+            foreach ([0750, 0705, 0711] as $open) {
+                mkdir($dir = $base.'/open-'.decoct($open));
+                chmod($dir, $open);
+                $run($dir)->expectsOutputToContain('group or others')->assertFailed();
+                $this->assertSame([], glob($dir.'/*'));
+            }
+            mkdir($base.'/real', 0700);
+            symlink($base.'/real', $base.'/link');
+            $run($base.'/link')->expectsOutputToContain('symlink')->assertFailed();
+            $run($base.'/link/')->expectsOutputToContain('symlink')->assertFailed();
+            symlink($base.'/elsewhere', $base.'/real/manifest.json'); // dangling
+            $run($base.'/real')->expectsOutputToContain('overwrite')->assertFailed();
+            $this->assertFileDoesNotExist($base.'/elsewhere');
+            if (fileowner('/') === 0 && fileowner($base) !== 0) {
+                $run('/usr')->expectsOutputToContain('another user')->assertFailed();
+            }
+            $run($base.'/real')->assertFailed();
+            unlink($base.'/real/manifest.json');
+            $run($base.'/real')->assertSuccessful(); // an existing private directory of ours
+        } finally {
+            umask($before);
+        }
+    }
+
+    /** R9: two different people, checked by user id; audit row and note are saved together. */
+    public function test_record_tenant_recovery_needs_a_second_person_and_is_atomic(): void
+    {
+        $tenant = Tenant::factory()->create();
+        $operator = $this->staffUser(PlatformRole::Support, ['email' => 'oncall@storeplix.test']);
+        $reviewer = $this->staffUser(PlatformRole::SuperAdmin, ['email' => 'second@storeplix.test']);
+        $this->staffUser(PlatformRole::ReadOnly, ['email' => 'viewer@storeplix.test']);
+        $this->staffUser(PlatformRole::SuperAdmin, ['email' => 'gone@storeplix.test', 'platform_disabled_at' => now()]);
+        $incident = app(IncidentService::class)->open(['title' => 'Orders lost for one shop', 'severity' => 'sev2', 'components' => ['postgres'],
+            'status' => 'investigating', 'body' => 'A shop lost orders.'], $operator);
+        $args = ['tenant' => $tenant->id, '--incident' => $incident->reference(), '--operator' => 'oncall@storeplix.test',
+            '--reviewer' => 'Second@storeplix.test', '--tables' => 'orders', '--rows' => '12', '--target' => '2026-11-29T09:30:00Z', '--reason' => 'Mistake'];
+        $audits = fn () => $this->platformQuery(AuditLog::class)->where('action', RecordTenantRecoveryCommand::ACTION);
+        $notes = fn () => ObservabilityDb::query(IncidentUpdate::class)->where('incident_id', $incident->id)->where('kind', 'note');
+
+        foreach (['', 'nobody@storeplix.test', 'viewer@storeplix.test', 'gone@storeplix.test'] as $bad) {
+            $this->artisan('backups:record-tenant-recovery', ['--reviewer' => $bad] + $args)->expectsOutputToContain('--reviewer must be the email')->assertFailed();
+        }
+        $this->artisan('backups:record-tenant-recovery', ['--reviewer' => ' ONCALL@storeplix.test '] + $args)->expectsOutputToContain('different person')->assertFailed();
+        $this->artisan('backups:record-tenant-recovery', ['--tables' => 'orders,orders', '--rows' => '1,2'] + $args)->expectsOutputToContain('once')->assertFailed();
+        $this->assertSame([0, 0], [$audits()->count(), $notes()->count()]);
+
+        // the note cannot be saved → no audit row either
+        IncidentUpdate::creating(fn () => throw new RuntimeException('note failed'));
+        try {
+            $this->artisan('backups:record-tenant-recovery', $args)->run();
+            $this->fail('The note error must reach the operator.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('note failed', $e->getMessage());
+        }
+        $this->assertSame(0, $audits()->count(), 'rolled back with the note');
+        IncidentUpdate::flushEventListeners();
+
+        $this->artisan('backups:record-tenant-recovery', $args)->assertSuccessful();
+        $log = $audits()->sole();
+        $this->assertSame([$tenant->id, 'platform_user', $operator->id, $reviewer->id],
+            [$log->tenant_id, $log->actor_type, $log->actor_id, $log->meta['reviewer_id']]);
+        $this->assertStringNotContainsString('@', (string) json_encode($log->meta), 'ids, not emails');
+        $this->assertStringContainsString('Operator: oncall@storeplix.test. Reviewer: second@storeplix.test.', $notes()->sole()->body);
+    }
+
     public function test_record_tenant_recovery_audit_row_and_incident_note(): void
     {
         $tenant = Tenant::factory()->create();
         $operator = $this->staffUser(PlatformRole::Support, ['email' => 'oncall@storeplix.test']);
+        $this->staffUser(PlatformRole::SuperAdmin, ['email' => 'second@storeplix.test']);
         $readOnly = $this->staffUser(PlatformRole::ReadOnly, ['email' => 'viewer@storeplix.test']);
         $disabled = $this->staffUser(PlatformRole::SuperAdmin, ['email' => 'gone@storeplix.test', 'platform_disabled_at' => now()]);
         $incident = app(IncidentService::class)->open(['title' => 'Orders lost for one shop', 'severity' => 'sev2', 'components' => ['postgres'],
             'status' => 'investigating', 'body' => 'A shop lost orders.'], $operator);
         $ref = $incident->reference();
-        $args = ['tenant' => $tenant->id, '--incident' => $ref, '--operator' => 'OnCall@storeplix.test', '--tables' => 'orders,order_items',
+        $args = ['tenant' => $tenant->id, '--incident' => $ref, '--operator' => 'OnCall@storeplix.test', '--reviewer' => 'second@storeplix.test', '--tables' => 'orders,order_items',
             '--rows' => '12,30', '--target' => '2026-11-29T09:30:00Z', '--reason' => 'Shop deleted orders by mistake; token=abc123secret'];
 
         foreach ([

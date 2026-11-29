@@ -4,19 +4,22 @@ declare(strict_types=1);
 
 namespace App\Domain\Backups\Console;
 
+use App\Domain\Backups\Restore\ExportFailed;
 use App\Domain\Backups\Restore\RestoreConnection;
+use App\Domain\Backups\Restore\RestoreRefused;
 use App\Domain\Tenancy\Database\RlsTables;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
 use Illuminate\Database\ConnectionInterface;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\File;
+use PDOException;
+use Throwable;
 
 /**
  * PHASE-9B §8.4 (P9B-20, S374, S375) `backups:export-tenant-rows {tenant} {--connection=pgsql_restore} {--tables=*}
  * {--target=} {--out=}` — one tenant's rows from a RESTORED copy (never the default connection): one CSV per tenant
  * table (RlsTables::TENANT, ordered so a referenced table comes before the tables that reference it) and
- * `manifest.json` (tenant, target, counts, order, release). NULL is written as `\N` (import with
+ * `manifest.json` (tenant, target, counts, order, release). The files are private (0600 in a 0700 directory of the
+ * current user) and never replace existing ones. NULL is written as `\N` (import with
  * `COPY … WITH (FORMAT csv, HEADER, NULL '\N')`). Staff then import into a `recovery_<ticket>` schema and reconcile by
  * hand, two people (BACKUP-RESTORE.md), and record it with `backups:record-tenant-recovery`.
  */
@@ -31,11 +34,23 @@ class ExportTenantRowsCommand extends Command
 
     public function handle(): int
     {
-        $name = (string) $this->option('connection');
-        if (($why = RestoreConnection::refusal($name)) !== null) {
-            $this->error($why);
+        $umask = umask(0077); // every file is 0600 and every directory 0700 from the moment it exists
+        try {
+            return $this->export();
+        } catch (RestoreRefused|ExportFailed $e) {
+            $this->error($e->getMessage());
 
             return self::FAILURE;
+        } finally {
+            umask($umask);
+        }
+    }
+
+    private function export(): int
+    {
+        $name = (string) $this->option('connection');
+        if (($why = RestoreConnection::refusal($name)) !== null) {
+            throw new RestoreRefused($why);
         }
         $tenant = strtolower((string) $this->argument('tenant'));
         if (preg_match('/^[0-9a-z]{26}$/', $tenant) !== 1) {
@@ -43,7 +58,19 @@ class ExportTenantRowsCommand extends Command
 
             return self::FAILURE;
         }
-        $db = DB::connection($name);
+        $target = null;
+        if (is_string($this->option('target')) && $this->option('target') !== '') {
+            try {
+                $target = CarbonImmutable::parse((string) $this->option('target'))->utc()->toIso8601ZuluString();
+            } catch (Throwable) {
+                throw new ExportFailed('--target must be an ISO-8601 time.');
+            }
+        }
+        try {
+            $db = RestoreConnection::open($name);
+        } catch (PDOException) {
+            throw new ExportFailed('Could not connect to the restored database.');
+        }
         // cross-tenant: tenant recovery export (a restored scratch copy, one tenant's rows only)
         if (! $db->table('tenants')->where('id', $tenant)->exists()) {
             $this->error('No such tenant in the restored copy.');
@@ -62,14 +89,24 @@ class ExportTenantRowsCommand extends Command
         $order = self::order($db, $tables);
 
         $out = (string) ($this->option('out') ?: storage_path('app/tenant-recovery/'.$tenant.'-'.CarbonImmutable::now()->format('Ymd-His')));
-        File::ensureDirectoryExists($out, 0700);
-        $counts = [];
+        $out = rtrim($out, '/') ?: '/';
+        self::privateDirectory($out);
+        $files = [];
         foreach ($order as $i => $table) {
-            $counts[$table] = $this->exportTable($db, $table, $tenant, sprintf('%s/%03d_%s.csv', rtrim($out, '/'), $i + 1, $table));
+            $files[$table] = sprintf('%s/%03d_%s.csv', $out, $i + 1, $table);
+        }
+        foreach ([...$files, $out.'/manifest.json'] as $file) {
+            if (file_exists($file) || is_link($file)) {
+                throw new ExportFailed('Refusing to overwrite '.$file.': use a new directory.');
+            }
+        }
+        $counts = [];
+        foreach ($files as $table => $file) {
+            $counts[$table] = $this->exportTable($db, $table, $tenant, $file);
         }
         $manifest = [
             'tenant_id' => $tenant,
-            'target' => is_string($this->option('target')) && $this->option('target') !== '' ? CarbonImmutable::parse((string) $this->option('target'))->utc()->toIso8601ZuluString() : null,
+            'target' => $target,
             'connection' => $name,
             'exported_at' => CarbonImmutable::now()->toIso8601ZuluString(),
             'release' => (string) config('observability.release', 'dev'),
@@ -77,7 +114,9 @@ class ExportTenantRowsCommand extends Command
             'counts' => $counts,
             'null_marker' => self::NULL_MARKER,
         ];
-        File::put(rtrim($out, '/').'/manifest.json', (string) json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        $handle = self::create($out.'/manifest.json');
+        self::written(fwrite($handle, (string) json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)), $out.'/manifest.json');
+        self::written(fclose($handle), $out.'/manifest.json');
         $this->info('Exported '.array_sum($counts).' rows from '.count($order).' tables to '.$out);
 
         return self::SUCCESS;
@@ -85,7 +124,7 @@ class ExportTenantRowsCommand extends Command
 
     private function exportTable(ConnectionInterface $db, string $table, string $tenant, string $file): int
     {
-        $handle = fopen($file, 'w');
+        $handle = self::create($file);
         $count = 0;
         $header = false;
         // cross-tenant: tenant recovery export — filtered to the one tenant
@@ -97,22 +136,58 @@ class ExportTenantRowsCommand extends Command
         foreach ($query->cursor() as $row) {
             $row = (array) $row;
             if (! $header) {
-                fputcsv($handle, array_keys($row), ',', '"', '');
+                self::written(fputcsv($handle, array_keys($row), ',', '"', ''), $file);
                 $header = true;
             }
-            fputcsv($handle, array_map(fn ($v) => match (true) {
+            self::written(fputcsv($handle, array_map(fn ($v) => match (true) {
                 $v === null => self::NULL_MARKER,
                 is_bool($v) => $v ? 'true' : 'false',
                 default => (string) $v,
-            }, array_values($row)), ',', '"', '');
+            }, array_values($row)), ',', '"', ''), $file);
             $count++;
         }
         if (! $header) {
-            fputcsv($handle, $columns, ',', '"', '');
+            self::written(fputcsv($handle, $columns, ',', '"', ''), $file);
         }
-        fclose($handle);
+        self::written(fclose($handle), $file);
 
         return $count;
+    }
+
+    /** Creates the directory (0700), or accepts an existing one only when it is ours, private and not a symlink. */
+    private static function privateDirectory(string $dir): void
+    {
+        clearstatcache();
+        if (! file_exists($dir) && ! is_link($dir) && ! @mkdir($dir, 0700, true)) {
+            throw new ExportFailed('Could not create '.$dir.'.');
+        }
+        clearstatcache();
+        if (is_link($dir) || ! is_dir($dir)) {
+            throw new ExportFailed('Refusing '.$dir.': not a real directory (a symlink or a file).');
+        }
+        $handle = tmpfile();
+        $me = $handle === false ? null : (fstat($handle)['uid'] ?? null); // the effective user, without ext-posix
+        if ($me === null || fileowner($dir) !== $me) {
+            throw new ExportFailed('Refusing '.$dir.': it belongs to another user.');
+        }
+        if ((fileperms($dir) & 0077) !== 0) {
+            throw new ExportFailed('Refusing '.$dir.': group or others can open it (chmod 700 it first).');
+        }
+    }
+
+    /** @return resource a new file (never an existing one, never through a symlink) */
+    private static function create(string $file)
+    {
+        $handle = @fopen($file, 'x');
+
+        return $handle !== false ? $handle : throw new ExportFailed('Could not create '.$file.' (it must not exist yet).');
+    }
+
+    private static function written(int|bool $result, string $file): void
+    {
+        if ($result === false) {
+            throw new ExportFailed('Could not write '.$file.'.');
+        }
     }
 
     /** @return list<string> */

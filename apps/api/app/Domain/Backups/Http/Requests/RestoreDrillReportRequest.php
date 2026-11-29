@@ -20,30 +20,30 @@ final class RestoreDrillReportRequest extends FormRequest
     /** @return array<string, list<mixed>> */
     public function rules(): array
     {
-        $seconds = ['sometimes', 'nullable', 'integer', 'min:0', 'max:86400'];
+        $seconds = ['sometimes', 'nullable', 'integer:strict', 'min:0', 'max:86400'];
 
         return [
             'run_id' => ['required', 'string', BackupReportRules::RUN_ID],
-            'started_at' => ['required', 'string', 'date'],
-            'finished_at' => ['required', 'string', 'date'],
-            'target_time' => ['required', 'string', 'date'],
+            'started_at' => ['required', 'string', 'date', BackupReportRules::TIME],
+            'finished_at' => ['required', 'string', 'date', BackupReportRules::TIME],
+            'target_time' => ['required', 'string', 'date', BackupReportRules::TIME],
             'result' => ['required', 'string', Rule::in(RestoreDrill::RESULTS)],
             'run_by' => ['sometimes', 'nullable', 'string', 'max:80'],
             'host' => ['sometimes', 'nullable', 'string', 'max:64', BackupReportRules::REPORTER],
-            'restored_from_label' => ['sometimes', 'nullable', 'string', 'max:64'],
-            'recovered_to' => ['sometimes', 'nullable', 'string', 'date'],
+            'restored_from_label' => ['sometimes', 'nullable', 'string', 'max:64', BackupReportRules::LINE],
+            'recovered_to' => ['sometimes', 'nullable', 'string', 'date', BackupReportRules::TIME],
             'durations' => ['required', 'array'],
             'durations.restore_seconds' => $seconds,
             'durations.wal_replay_seconds' => $seconds,
             'durations.verify_seconds' => $seconds,
-            'durations.total_seconds' => ['required', 'integer', 'min:0', 'max:86400'],
+            'durations.total_seconds' => ['required', 'integer:strict', 'min:0', 'max:86400'],
             'checks' => ['present', 'array', 'max:12'],
             'checks.*' => ['array'],
             'checks.*.key' => ['required', 'string', Rule::in(array_keys(RestoreDrill::CHECKS)), 'distinct'],
             'checks.*.passed' => ['required', 'boolean'],
             'checks.*.detail' => ['sometimes', 'nullable', 'string', 'max:200'],
             'notes' => ['sometimes', 'nullable', 'string', 'max:2000'],
-            'release' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'release' => ['sometimes', 'nullable', 'string', 'max:64', BackupReportRules::LINE],
         ];
     }
 
@@ -52,7 +52,7 @@ final class RestoreDrillReportRequest extends FormRequest
     {
         return [function (Validator $validator): void {
             BackupReportRules::recent($validator, 'finished_at', $this->input('finished_at'));
-            BackupReportRules::order($validator, 'started_at', $this->input('started_at'), $this->input('finished_at'), 'The start must not be after the finish.');
+            BackupReportRules::span($validator, $this->input('started_at'), $this->input('finished_at'));
             BackupReportRules::order($validator, 'target_time', $this->input('target_time'), $this->input('started_at'), 'The target time must not be after the drill start.');
             $d = $this->input('durations');
             if (is_array($d) && is_int($d['total_seconds'] ?? null) && ! $validator->errors()->has('durations.total_seconds')) {

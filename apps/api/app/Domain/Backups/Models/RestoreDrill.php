@@ -57,6 +57,13 @@ class RestoreDrill extends Model
         'within_rto' => 'Finished under 1 h',
     ];
 
+    /**
+     * Checks a passed drill must contain: all but `media_references_resolve` (omitted without storage credentials,
+     * §8.2) and `within_rto` (the API adds it).
+     */
+    public const MANDATORY_CHECKS = ['migrations_current', 'rls_enabled', 'roles_present', 'row_counts_sane',
+        'latest_row_before_target', 'tenant_reads_isolated', 'foreign_keys_valid', 'sequences_ahead', 'extensions_present', 'api_boots'];
+
     public const REPORT_SOURCE = 'infrastructure/backup/restore-drill.sh';
 
     public $timestamps = false;

@@ -211,22 +211,28 @@ class BackupsFakeCommand extends Command
         for ($i = 95; $i >= 0; $i--) {
             $at = $now->subMinutes(15 * $i)->subSeconds(20);
             $failed = $scenario === 'down' ? 375 + (int) floor((95 - $i) / 96 * 37) : 3;
+            // `down`: archiving stopped 47 min ago, so no restore point is newer than that segment.
+            $archivedAt = $at->subSeconds(40);
+            $stopped = $scenario === 'down' && $archivedAt->gt($now->subMinutes(47));
+            if ($stopped) {
+                $archivedAt = $now->subMinutes(47);
+            }
             $rows[] = [
                 'id' => strtolower((string) Str::ulid()),
                 'reported_at' => $at,
                 'reporter' => 'fake-db-1',
                 'earliest_recovery_at' => $now->subDays(14)->subHours(18),
-                'latest_recovery_at' => $at->subSeconds(40),
+                'latest_recovery_at' => $archivedAt,
                 'repo_size_bytes' => 9_234_567_890,
                 'full_count' => 3,
                 'differential_count' => 15,
                 'wal_size_bytes' => 2_147_483_648,
                 'encrypted' => true,
                 'archiver' => json_encode([
-                    'last_archived_at' => ($scenario === 'down' ? $now->subMinutes(47) : $at->subSeconds(40))->toIso8601ZuluString(),
-                    'last_archived_wal' => '00000001000000A3000000C1',
+                    'last_archived_at' => $archivedAt->toIso8601ZuluString(),
+                    'last_archived_wal' => $scenario === 'down' ? '00000001000000A2000000F2' : '00000001000000A3000000C1',
                     'failed_count' => $failed,
-                    'last_failed_at' => $scenario === 'down' ? $at->subSeconds(30)->toIso8601ZuluString() : $now->subDays(9)->toIso8601ZuluString(),
+                    'last_failed_at' => $scenario === 'down' ? $at->subSeconds($stopped ? 30 : 90)->toIso8601ZuluString() : $now->subDays(9)->toIso8601ZuluString(),
                     'last_failed_wal' => $scenario === 'down' ? '00000001000000A2000000F3' : '00000001000000910000001E',
                     'archive_mode' => 'on',
                 ]),

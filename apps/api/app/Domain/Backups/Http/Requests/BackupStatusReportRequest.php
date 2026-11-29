@@ -18,23 +18,23 @@ final class BackupStatusReportRequest extends FormRequest
     /** @return array<string, list<mixed>> */
     public function rules(): array
     {
-        $time = ['sometimes', 'nullable', 'string', 'date'];
+        $time = ['sometimes', 'nullable', 'string', 'date', BackupReportRules::TIME];
 
         return [
-            'reported_at' => ['required', 'string', 'date'],
+            'reported_at' => ['required', 'string', 'date', BackupReportRules::TIME],
             'reporter' => ['sometimes', 'nullable', 'string', 'max:64', BackupReportRules::REPORTER],
             'earliest_recovery_at' => $time,
             'latest_recovery_at' => $time,
             'repository' => ['required', 'array'],
-            'repository.size_bytes' => ['required', 'integer', 'min:0'],
-            'repository.full_count' => ['required', 'integer', 'min:0', 'max:2147483647'],
-            'repository.differential_count' => ['required', 'integer', 'min:0', 'max:2147483647'],
-            'repository.wal_size_bytes' => ['required', 'integer', 'min:0'],
+            'repository.size_bytes' => ['required', 'integer:strict', 'min:0'],
+            'repository.full_count' => ['required', 'integer:strict', 'min:0', 'max:2147483647'],
+            'repository.differential_count' => ['required', 'integer:strict', 'min:0', 'max:2147483647'],
+            'repository.wal_size_bytes' => ['required', 'integer:strict', 'min:0'],
             'repository.encrypted' => ['required', 'boolean'],
             'archiver' => ['sometimes', 'nullable', 'array'],
             'archiver.last_archived_at' => $time,
             'archiver.last_archived_wal' => ['sometimes', 'nullable', 'string', BackupReportRules::WAL_SEGMENT],
-            'archiver.failed_count' => ['sometimes', 'nullable', 'integer', 'min:0'],
+            'archiver.failed_count' => ['sometimes', 'nullable', 'integer:strict', 'min:0'],
             'archiver.last_failed_at' => $time,
             'archiver.last_failed_wal' => ['sometimes', 'nullable', 'string', BackupReportRules::WAL_SEGMENT],
             'archiver.archive_mode' => ['sometimes', 'nullable', 'string', 'in:on,off,always'],

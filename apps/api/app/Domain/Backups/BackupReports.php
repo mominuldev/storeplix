@@ -10,18 +10,24 @@ use App\Domain\Backups\Models\BackupStatusReport;
 use App\Domain\Backups\Models\RestoreDrill;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use RuntimeException;
+use Throwable;
 
 /**
  * PHASE-9B §4 (P9B-7, P9B-8): stores the backup host's reports through the default connection (the app role may
  * SELECT and INSERT the three tables). Runs and drills are idempotent by `run_id` (unique index; `INSERT … ON CONFLICT
- * DO NOTHING`, then read): first report → created, replay → the stored row unchanged. Snapshots not newer than the
+ * (run_id) DO NOTHING`, then read): first report → created, replay → the stored row unchanged. Any other conflict (a
+ * drill number already taken) is an error, never a replay. Snapshots not newer than the
  * newest stored one are ignored. Free text is redacted + truncated (S366). Log line `backup.reported` — never the body.
  */
 final class BackupReports
 {
+    private const NUMBER_TRIES = 3;
+
     /**
      * @param  array<string, mixed>  $input  validated BackupRunReportInput
      * @return array{0: BackupRun, 1: bool} [row, created]
@@ -31,7 +37,7 @@ final class BackupReports
         $started = BackupReportRules::time($input['started_at']);
         $finished = BackupReportRules::time($input['finished_at']);
         $now = CarbonImmutable::now();
-        $inserted = self::db()->table('backup_runs')->insertOrIgnore([
+        $inserted = self::insertOnce(self::db(), 'backup_runs', 'run_id', [
             'id' => strtolower((string) Str::ulid()),
             'run_id' => (string) $input['run_id'],
             'kind' => (string) $input['kind'],
@@ -46,11 +52,10 @@ final class BackupReports
             'duration_seconds' => max(0, $finished->getTimestamp() - $started->getTimestamp()),
             'created_at' => $now,
         ]);
-        /** @var BackupRun $row */
-        $row = BackupRun::query()->where('run_id', $input['run_id'])->firstOrFail();
-        self::log($row->kind, $row->status, $row->run_id, $inserted > 0);
+        $row = BackupRun::query()->where('run_id', $input['run_id'])->first() ?? throw new RuntimeException('The reported run was not stored.');
+        self::log($row->kind, $row->status, $row->run_id, $inserted);
 
-        return [$row, $inserted > 0];
+        return [$row, $inserted];
     }
 
     /**
@@ -88,11 +93,13 @@ final class BackupReports
             }
         }
         $passed = count(array_filter($checks, fn (array $c) => $c['passed']));
-        $result = $input['result'] === 'passed' && $passed === count($checks) ? 'passed' : 'failed';
+        // P9B-15: a drill that skipped a mandatory check did not prove the restore. Stored as failed (the report is kept).
+        $missing = array_values(array_diff(RestoreDrill::MANDATORY_CHECKS, array_keys($given)));
+        $result = $input['result'] === 'passed' && $passed === count($checks) && $missing === [] ? 'passed' : 'failed';
 
         $db = self::db();
-        $inserted = $db->transaction(function () use ($db, $input, $d, $total, $rto, $within, $checks, $passed, $result): int {
-            return $db->table('restore_drills')->insertOrIgnore([
+        $insert = fn (): bool => $db->transaction(function () use ($db, $input, $d, $total, $rto, $within, $checks, $passed, $result): bool {
+            return self::insertOnce($db, 'restore_drills', 'run_id', [
                 'id' => strtolower((string) Str::ulid()),
                 'run_id' => (string) $input['run_id'],
                 'number' => self::nextNumber($db),
@@ -118,11 +125,15 @@ final class BackupReports
                 'created_at' => CarbonImmutable::now(),
             ]);
         });
-        /** @var RestoreDrill $row */
-        $row = RestoreDrill::query()->where('run_id', $input['run_id'])->firstOrFail();
-        self::log('restore_drill', $row->result, $row->run_id, $inserted > 0);
+        // A taken number (a sequence behind the table) is not a replay: take the next number, then give up with an error.
+        $inserted = retry(self::NUMBER_TRIES, $insert, 0, fn (Throwable $e) => $e instanceof UniqueConstraintViolationException);
+        $row = RestoreDrill::query()->where('run_id', $input['run_id'])->first() ?? throw new RuntimeException('The reported drill was not stored.');
+        self::log('restore_drill', $row->result, $row->run_id, $inserted);
+        if ($inserted && $input['result'] === 'passed' && $missing !== []) {
+            Log::warning('backup.drill_incomplete', ['run_id' => $row->run_id, 'missing' => $missing]);
+        }
 
-        return [$row, $inserted > 0];
+        return [$row, $inserted];
     }
 
     /** @param array<string, mixed> $input validated BackupStatusReportInput; true = stored, false = ignored (not newer) */
@@ -149,7 +160,7 @@ final class BackupReports
                 'archive_mode' => $a['archive_mode'] ?? null,
             ];
         }
-        $inserted = self::db()->table('backup_status_reports')->insertOrIgnore([
+        $inserted = self::insertOnce(self::db(), 'backup_status_reports', 'reported_at', [
             'id' => strtolower((string) Str::ulid()),
             'reported_at' => $reportedAt,
             'reporter' => $input['reporter'] ?? null,
@@ -163,9 +174,20 @@ final class BackupReports
             'archiver' => $archiver !== null ? json_encode($archiver) : null,
             'created_at' => CarbonImmutable::now(),
         ]);
-        self::log('status', $inserted > 0 ? 'stored' : 'ignored', null, $inserted > 0);
+        self::log('status', $inserted ? 'stored' : 'ignored', null, $inserted);
 
-        return $inserted > 0;
+        return $inserted;
+    }
+
+    /**
+     * `INSERT … ON CONFLICT ($unique) DO NOTHING RETURNING id`: true = inserted, false = that key exists. Any other
+     * violation throws (a plain "ignore" would hide it, and on sqlite also NOT NULL and CHECK violations).
+     *
+     * @param  array<string, mixed>  $row
+     */
+    private static function insertOnce(ConnectionInterface $db, string $table, string $unique, array $row): bool
+    {
+        return $db->table($table)->insertOrIgnoreReturning($row, ['id'], $unique)->isNotEmpty();
     }
 
     /** P9B-16: DRILL-n from `restore_drill_number_seq` (sqlite: max + 1 inside the transaction). */

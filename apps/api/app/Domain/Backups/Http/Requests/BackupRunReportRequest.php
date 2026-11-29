@@ -24,13 +24,13 @@ final class BackupRunReportRequest extends FormRequest
             'run_id' => ['required', 'string', BackupReportRules::RUN_ID],
             'kind' => ['required', 'string', Rule::in(BackupRun::KINDS)],
             'status' => ['required', 'string', Rule::in(BackupRun::STATUSES)],
-            'started_at' => ['required', 'string', 'date'],
-            'finished_at' => ['required', 'string', 'date'],
+            'started_at' => ['required', 'string', 'date', BackupReportRules::TIME],
+            'finished_at' => ['required', 'string', 'date', BackupReportRules::TIME],
             'label' => ['sometimes', 'nullable', 'string', 'max:64', 'regex:/^[0-9A-Za-z_-]+$/'],
-            'size_bytes' => ['sometimes', 'nullable', 'integer'],
+            'size_bytes' => ['sometimes', 'nullable', 'integer:strict'],
             'error' => ['sometimes', 'nullable', 'string', 'max:2000'],
             'reporter' => ['sometimes', 'nullable', 'string', 'max:64', BackupReportRules::REPORTER],
-            'tool_version' => ['sometimes', 'nullable', 'string', 'max:32'],
+            'tool_version' => ['sometimes', 'nullable', 'string', 'max:32', BackupReportRules::LINE],
         ];
     }
 
@@ -39,7 +39,7 @@ final class BackupRunReportRequest extends FormRequest
     {
         return [function (Validator $validator): void {
             BackupReportRules::recent($validator, 'finished_at', $this->input('finished_at'));
-            BackupReportRules::order($validator, 'started_at', $this->input('started_at'), $this->input('finished_at'), 'The start must not be after the finish.');
+            BackupReportRules::span($validator, $this->input('started_at'), $this->input('finished_at'));
             $size = $this->input('size_bytes');
             if (is_int($size) && $size < 0 && $this->input('kind') !== 'expire' && ! $validator->errors()->has('size_bytes')) {
                 $validator->errors()->add('size_bytes', 'Only an expire run may report a negative size.');

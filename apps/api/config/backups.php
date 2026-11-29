@@ -28,7 +28,7 @@ return [
     'schedule' => [
         'full' => 'Sunday 02:00',
         'differential' => 'Daily 02:00 except Sunday',
-        'wal_archive_timeout_seconds' => 60,
+        'wal_archive_timeout_seconds' => 30,
     ],
 
     // P9B-5 / P9B-3.

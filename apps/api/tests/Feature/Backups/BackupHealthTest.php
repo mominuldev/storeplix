@@ -19,6 +19,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use PHPUnit\Framework\Attributes\Group;
+use RuntimeException;
 use Tests\Support\BackupFixtures;
 use Tests\Support\ObservabilityFixtures;
 use Tests\Support\PlatformStaffFixtures;
@@ -175,6 +176,133 @@ class BackupHealthTest extends TestCase
         $summary = BackupPresenter::summary(app(BackupHealth::class)->facts());
         $this->assertNull($summary['drill_overdue_days']);
         $this->assertNotNull($summary['next_drill_due_at']);
+    }
+
+    /** P9B-11: each threshold is exclusive, in exact seconds, and card, rule and gauge switch together. */
+    public function test_thresholds_switch_at_the_exact_second(): void
+    {
+        $now = CarbonImmutable::parse('2026-11-29T06:00:00Z');
+        $this->travelTo($now);
+        $state = fn (string $rule) => app(AlertRules::class)->compute()[$rule]['state'];
+        $fresh = function (int $base = 3600, int $snapshot = 0, int $lag = 30, int $drill = 86400) use ($now): void {
+            foreach (['backup_runs', 'restore_drills', 'backup_status_reports'] as $table) {
+                $this->platformTable($table)->delete();
+            }
+            $this->addRun('full', 'succeeded', $base);
+            $this->addDrill('passed', 0, 2400, $drill);
+            $this->addSnapshot($snapshot, ['last_archived_at' => $now->subSeconds($lag)->toIso8601ZuluString()]);
+        };
+
+        $fresh(base: 26 * 3600);
+        $this->assertSame([['operational', []], 'ok'], [$this->evaluate(), $state('backup_stale')]);
+        $fresh(base: 26 * 3600 + 1);
+        $this->assertSame([['down', ['Last backup 26 h ago']], 'firing'], [$this->evaluate(), $state('backup_stale')]);
+
+        $fresh(lag: 600);
+        $this->assertSame([['operational', []], 'ok'], [$this->evaluate(), $state('wal_archive_stale')]);
+        $fresh(lag: 601);
+        $this->assertSame([['down', ['WAL archived 10 min ago']], 'firing'], [$this->evaluate(), $state('wal_archive_stale')]);
+
+        $fresh(snapshot: 1800);
+        $this->assertFalse(app(BackupHealth::class)->facts()['stale']);
+        $this->assertNotSame('unknown', app(BackupHealth::class)->facts()['wal']['state'], '30 min old is still used for WAL');
+        $fresh(snapshot: 1801);
+        $this->assertSame(['degraded', ['No report from the backup host for 30 min']], $this->evaluate());
+        $this->assertSame('unknown', app(BackupHealth::class)->facts()['wal']['state']);
+
+        $fresh(drill: 35 * 86400);
+        $this->assertSame([['operational', []], 'ok'], [$this->evaluate(), $state('restore_drill_overdue')]);
+        $this->assertNull(BackupPresenter::summary(app(BackupHealth::class)->facts())['drill_overdue_days']);
+        $fresh(drill: 35 * 86400 + 1);
+        $this->assertSame([['degraded', ['Restore drill overdue (35 days)']], 'firing'], [$this->evaluate(), $state('restore_drill_overdue')]);
+        $this->assertSame(35, BackupPresenter::summary(app(BackupHealth::class)->facts())['drill_overdue_days']);
+        // the Prometheus rule: time() - last_success{kind="restore_drill"} > 35 * 86400
+        $gauge = collect(app(BackupHealth::class)->gauges()['backup_last_success_timestamp_seconds'])->first(fn (array $g) => $g[0]['kind'] === 'restore_drill');
+        $this->assertSame((float) (35 * 86400 + 1), $now->getTimestamp() - $gauge[1]);
+    }
+
+    /** A6: a drill comes from the drill VM, so it says nothing about the backup host. */
+    public function test_a_drill_report_does_not_make_a_silent_backup_host_look_fresh(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-11-29T06:00:00Z'));
+        $this->addRun('full', 'succeeded', 3 * 3600);
+        $this->addSnapshot(3 * 3600);
+        $this->addDrill('passed', 0, 600, 30);
+        $f = app(BackupHealth::class)->facts();
+        $silentSince = CarbonImmutable::now()->subHours(3);
+        $this->assertTrue($f['stale']);
+        $this->assertTrue($f['reported_at']->eq($silentSince));
+        $this->assertSame(['degraded', ['No report from the backup host for 3 h']], $this->evaluate());
+        $summary = BackupPresenter::summary($f);
+        $this->assertSame([true, true, '2026-11-29T03:00:00Z'], [$summary['configured'], $summary['stale'], $summary['reported_at']]);
+        $this->assertSame([[[], (float) $silentSince->getTimestamp()]], app(BackupHealth::class)->gauges()['backup_last_report_timestamp_seconds']);
+
+        // only a drill was ever reported: configured (P9B-11), but the host itself never reported
+        $this->platformTable('backup_runs')->delete();
+        $this->platformTable('backup_status_reports')->delete();
+        $f = app(BackupHealth::class)->facts();
+        $this->assertSame([true, null, false], [$f['configured'], $f['reported_at'], $f['stale']]);
+        $this->assertSame(['down', ['No successful backup']], $this->evaluate());
+        $this->assertSame([], app(BackupHealth::class)->gauges()['backup_last_report_timestamp_seconds']);
+    }
+
+    public function test_managed_mode_staleness_and_report_gauge(): void
+    {
+        config(['backups.mode' => 'managed']);
+        $this->addDrill('passed', 20);
+        $f = app(BackupHealth::class)->facts();
+        $this->assertFalse($f['stale'], 'drills only: a monthly report is not stale');
+        $this->assertTrue($f['reported_at']->lt(CarbonImmutable::now()->subDays(20)));
+        $this->assertSame([], app(BackupHealth::class)->gauges()['backup_last_report_timestamp_seconds'], 'StoreplixBackupReportMissing must not fire');
+        $this->assertDoesNotMatchRegularExpression('/^storeplix_backup_last_report_timestamp_seconds\s/m', app(MetricsRenderer::class)->render());
+
+        // a host that does send snapshots is held to the interval
+        $this->addSnapshot(31 * 60);
+        $this->assertSame(['degraded', ['No report from the backup host for 31 min']], $this->evaluate());
+        $this->assertCount(1, app(BackupHealth::class)->gauges()['backup_last_report_timestamp_seconds']);
+        $this->addDrill('passed', 0, 600, 30);
+        $this->assertFalse(app(BackupHealth::class)->facts()['stale'], 'managed mode: a drill report still counts');
+    }
+
+    /**
+     * Archiving on, but nothing archived or failed yet: no lag to compare, so `unknown` without a reason (rule no_data).
+     * P9B-9 / P9B-11 do not name this case; the test records today's behaviour (contract question in the 9b QA report).
+     */
+    public function test_wal_before_the_first_archive_attempt_is_unknown(): void
+    {
+        $this->addRun('full', 'succeeded', 3600);
+        $this->addDrill('passed', 5);
+        $this->addSnapshot(60, ['last_archived_at' => null, 'last_archived_wal' => null, 'failed_count' => 0]);
+        $this->assertSame('unknown', app(BackupHealth::class)->facts()['wal']['state']);
+        $this->assertSame(['operational', []], $this->evaluate());
+        $this->assertSame('no_data', app(AlertRules::class)->compute()['wal_archive_stale']['state']);
+    }
+
+    public function test_live_wal_error_falls_back_to_the_snapshot(): void
+    {
+        $this->healthyBackups();
+        config(['backups.wal_source' => 'auto']);
+        $broken = new class extends BackupHealth
+        {
+            public int $calls = 0;
+
+            protected function liveWal(): bool
+            {
+                return true;
+            }
+
+            protected function archiverRow(): ?object
+            {
+                $this->calls++;
+                throw new RuntimeException('permission denied for view pg_stat_archiver');
+            }
+        };
+        $f = $broken->facts();
+        $this->assertSame(1, $broken->calls, 'the live read was tried');
+        $this->assertSame('ok', $f['wal']['state']);
+        $this->assertSame(0, $f['wal']['failures_24h']);
+        $this->platformTable('backup_status_reports')->delete();
+        $this->assertSame('unknown', $broken->facts()['wal']['state'], 'no snapshot either');
     }
 
     public function test_reasons_are_worst_first(): void

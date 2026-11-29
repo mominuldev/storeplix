@@ -222,9 +222,8 @@ class AlertRules
         if ($passed === null) {
             return self::result(['backups' => 'No passed restore drill (threshold '.$days.' days)']);
         }
-        $age = BackupHealth::drillAgeDays($passed, $now);
 
-        return self::result($age > $days ? ['backups' => 'Last passed restore drill '.$age.' days ago (threshold '.$days.' days)'] : []);
+        return self::result(BackupHealth::drillOverdue($passed, $now, $days) ? ['backups' => 'Last passed restore drill '.BackupHealth::drillAgeDays($passed, $now).' days ago (threshold '.$days.' days)'] : []);
     }
 
     private static function num(float $v): string
