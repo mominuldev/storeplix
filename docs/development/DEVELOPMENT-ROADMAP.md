@@ -338,8 +338,8 @@ web-started restores (never), object lock, second region/DR, Redis backups, HA s
 | # | Task | Owner | AC |
 |---|---|---|---|
 | 9.1 | Observability: centralized logs, Sentry, metrics dashboards, alerts — ✅ Phase 9a merged to main 2026-11-29 (INFRA/API/WEB/SF/ADMIN; openapi 1.28.0); QA gate PASS (24/24 Playwright, docs/reviews/phase-9a-qa.md); open: Q388–Q391 defaults in effect, Postgres/RLS/race, Sentry DSN and Prometheus forced-fire checks not run locally | QA | Alert on 5xx rate, queue wait, DB CPU |
-| 9.2 | Backups PITR + restore drill — 9b contract accepted 2026-11-29 (PHASE-9B-CONTRACT, ADR 0032, openapi 1.29.0), in progress (`feat/phase-9b-backups-runbooks`) | QA | Documented restore < 1 h |
+| 9.2 | Backups PITR + restore drill — ✅ Phase 9b merged to main 2026-11-29 (INFRA/API/ADMIN; openapi 1.29.0, ADR 0032); QA gate FAIL → re-gate PASS (Pest 1,897/0, Playwright 29/29 ×2 + 9a 24/24, lab PITR + drill 11/11, docs/reviews/phase-9b-qa.md); `archive_timeout` 30 s (Q415); first production drill pending (Q411) | QA | Documented restore < 1 h |
 | 9.3 | Load test (k6): 200 rps storefront, 50 checkouts/min | QA | p95 < 500 ms API, no errors |
 | 9.4 | Security: external pentest, dependency audit, CSP hardening | QA/ARCH | No high findings open |
 | 9.5 | Read replica, audit log partitioning, Redis ISR cache handler | API/QA | — |
-| 9.6 | Runbooks in `docs/deployment/` — 9b contract accepted 2026-11-29 (PHASE-9B-CONTRACT §11), in progress (`feat/phase-9b-backups-runbooks`) | ARCH/QA | On-call can deploy/rollback from doc |
+| 9.6 | Runbooks in `docs/deployment/` — ✅ merged with Phase 9b 2026-11-29; AI lab dry run passed (docs/reviews/phase-9b-runbook-dry-run.md); **AC open**: human dry run + go-live blockers (compose.prod.yml, image publishing, deploy workflow, storefront Dockerfile; docs/deployment/README.md §7) | ARCH/QA | On-call can deploy/rollback from doc |
