@@ -5,6 +5,10 @@ payments, 5b-3 couriers, 5b-4 documents, 5b-5 order changes). Hosting model: ADR
 for web, workers and scheduler). Sources: PHASE-5B-CONTRACT §2, §15, §17; ADR 0012 (RLS), 0007 (payments),
 0013 (couriers), 0014 (documents); MULTI-TENANCY §9; SECURITY.md; `docker-compose.yml` (the local reference stack).
 
+**On call? Start at [README.md](README.md)** (quick start, topology, secrets) and the task runbooks: [DEPLOY.md](DEPLOY.md),
+[ROLLBACK.md](ROLLBACK.md), [BACKUP-RESTORE.md](BACKUP-RESTORE.md), [INCIDENT-RESPONSE.md](INCIDENT-RESPONSE.md),
+[ALERTS.md](ALERTS.md) (Phase 9b, 9.6). This file stays the per-phase reference they point into.
+
 No real secret belongs in this file or in the repo. Every value shown as `<…>` comes from the secret manager.
 Every default in `docker-compose.yml` and `infrastructure/docker/.env.example` is DEV-ONLY and public, including the
 committed `INTEGRATION_CREDENTIALS_KEY` and the role passwords equal to the role names.
@@ -300,6 +304,9 @@ Not scheduled (run by hand): `integrations:rotate-key`, `shipping:provision-defa
 
 ## 7. Rollback
 
+> **Procedure: [ROLLBACK.md](ROLLBACK.md)** (decision table, exact commands, how to confirm). This section keeps the
+> reference detail it links to (RLS switch-off §7.2, payments/couriers §7.3, documents §7.4).
+
 ### 7.1 Application release
 Roll back to the previous image (ADR 0010). Migrations are forward-only and backward compatible, so the previous
 release runs on the new schema. Don't roll back migrations in production except for the RLS case below.
@@ -351,6 +358,9 @@ fixed.
 ---
 
 ## 8. Post-deploy checks
+
+> **Procedure: [DEPLOY.md](DEPLOY.md)** (pre-checks incl. a fresh backup, pull, migrate as owner, rolling restart,
+> smoke test, 15 minutes of watching). The list below is its §6 step 5.
 
 1. `GET /api/v1/health` → 200 on every web node.
 2. Logs: no `RlsMisconfiguredException`, no `storefront.client_ip_missing` warnings, no `PAYMENTS_FAKE`/`COURIERS_FAKE`
@@ -866,71 +876,14 @@ into the container's `/tmp` (it contains the SMTP password); a value with a sing
 5. **Alertmanager** http://localhost:9093 (or via the tunnel): what is firing on the Prometheus path, silences.
 
 ### 13.4 Alerts
+> **Moved to [ALERTS.md](ALERTS.md)** (Phase 9b, 9.6): one anchored playbook per alert — the seven 9a rules,
+> `StoreplixScrapeDown`, and the backup rules `backup_stale`, `wal_archive_stale`, `restore_drill_overdue`,
+> `StoreplixBackupReportMissing`. The Prometheus `runbook` annotations point there (`docs/deployment/ALERTS.md#<key>`).
+
 Two paths, one set of thresholds (P9A-15): Prometheus → Alertmanager **mails** (sev1/sev2 also call the webhook; sev3
 is mail only), and the in-app evaluator **opens an incident** in super admin (never resolves it; staff do). Thresholds:
 `config/observability.php` and `storeplix.rules.yml` must stay equal (Pest parity test); change both in one PR.
 Alertmanager groups by rule and component, waits 30 s before the first mail and repeats every 4 h while firing.
-
-**`api_5xx_rate`** (sev1) — 5xx > 1 % of >= 100 requests over 5 min (`StoreplixApi5xxRate`).
-- Check: API & queues → *5xx rate* and *p95 by route* (which routes); Logs with `service=api`, level `error`;
-  Sentry for the top new exception. Did a deploy just happen? Is Postgres or Redis down (Infrastructure dashboard,
-  Integration health)?
-- Do: a bad release → roll back (§7.1). Database/Redis outage → fix that first; the 5xx follow. A single provider
-  route failing (e.g. checkout through one gateway) → see `provider_down`. Update the incident timeline as you go.
-
-**`api_p95_latency`** (sev3) — p95 > 500 ms over 10 min with >= 100 requests (`StoreplixApiP95Latency`; the 9.3
-load-test target). Mail only.
-- Check: *p95 by route* (one route or all?); Postgres connections % and CPU (`db_cpu`); long queries:
-  ```sql
-  select pid, now() - query_start as age, state, left(query, 120)
-  from pg_stat_activity where state <> 'idle' order by age desc limit 20;
-  ```
-  Redis latency; a heavy job (`analytics:aggregate` at :20, imports) on the same host.
-- Do: cancel a runaway query (`select pg_cancel_backend(<pid>);`), move the job off-peak, scale web (ADR 0010).
-  One slow route → open a bug with the route name and request ids.
-
-**`queue_wait`** (sev2) — oldest ready job on a queue > 300 s, per queue (`StoreplixQueueWait`, label `queue`).
-- Check: `docker compose ps queue-<name>` (the worker for that queue, see the compose header for the mapping; `feeds`
-  runs on the `redis-feeds` connection); Logs with `service=queue-<name>` for `job.failed` lines; failed jobs 24 h on
-  Integration health; is the provider behind that queue down (`sms`, `webhooks-out`, `tracking`)?
-- Do: restart the worker (`docker compose restart queue-<name>`, production: the process manager); add replicas for a
-  backlog; for a provider outage let the queue drain after recovery (jobs keep their own retry rules). Never flush a
-  queue key in Redis.
-
-**`db_cpu`** (sev2) — database host CPU > 80 % averaged over 10 min (`StoreplixDbCpu`, node-exporter `job="node-db"`).
-- Check: Infrastructure → *CPU busy %*; the long-query SQL above; connections by state; scheduled heavy work.
-  On managed Postgres (no node-exporter, Q391) this rule never fires and shows **No data** in super admin; use the
-  provider console instead.
-- Do: cancel the offender; if it is steady load, plan the 9.5 read replica / a bigger instance.
-
-**`redis_memory`** (sev2) — Redis used memory > 85 % of `maxmemory` (else of system memory) (`StoreplixRedisMemory`).
-- Check: `docker compose exec redis redis-cli info memory`, `redis-cli --bigkeys`, Infrastructure → *Keys by
-  database* (db 2 = observability windows, TTL 2 h; db 0/1 = cache, sessions, queues). A queue backlog
-  (`queue_wait`) grows memory too.
-- Do: drain the backlog; raise `maxmemory` or the instance size. Never `FLUSHALL`: it drops queues and sessions.
-
-**`scheduler_heartbeat`** (sev2) — no heartbeat for > 180 s (`StoreplixSchedulerHeartbeat`).
-- Check: `docker compose ps scheduler`, Logs with `service=scheduler`. Redis reachable? (`onOneServer` locks live in
-  Redis.) Integration health shows "Health data is stale" at the same time.
-- Do: restart the scheduler. Missed minutes are recorded by the evaluator (P9A-25: it opens or annotates the
-  `scheduler_heartbeat` incident with the gap). Check that `payments:expire`, `domains:check` and billing caught up
-  (§6).
-
-**`provider_down`** (sev2) — a provider's status is down: the 3 most recent windows with >= 3 calls in 15 min each had
->= 50 % errors or timeouts (`StoreplixProviderDown`, label `component`).
-- Check: Integration health card for that provider (p95, error rate, merchants connected); Providers dashboard;
-  Logs for `api.call` / provider errors; the provider's own status page. Several providers down at once → our egress
-  or DNS, not theirs.
-- Do: nothing on our side fixes a provider outage: keep the incident updated, tell support (they answer merchants),
-  and watch for recovery. If only platform credentials fail (platform SMS, Cloudflare, Anthropic), check those
-  secrets and quotas.
-
-**`StoreplixScrapeDown`** (sev2, Prometheus only) — a target has been unreachable for 2 min (label `job`).
-- `job="storeplix-api"`: from the Prometheus container,
-  `docker compose exec prometheus sh -c 'wget -qSO- --header "Authorization: Bearer $(cat /prometheus/metrics_token)" http://nginx:8001/api/v1/internal/metrics | head'`.
-  404 = `METRICS_TOKEN` empty on the API; 401 = tokens differ (13.5); 429 = scraped too often; connection refused =
-  nginx or the internal listener. While it is down the API-based alerts are inhibited (no double page).
-- Exporter, Loki or Alloy job: `docker compose --profile observability ps`, restart the container.
 
 ### 13.5 Rotating `METRICS_TOKEN`
 1. `openssl rand -hex 32` into the secret manager (never into a log, a ticket or the repo).
@@ -996,3 +949,90 @@ The profile is additive: `docker compose --profile observability down` removes t
 To go back to plain-text logs set `LOG_STACK=single` and restart web, workers and the scheduler. The `X-Request-Id`
 header and the `:8001` listener are harmless to keep. The Phase 9a tables are forward-only (§3); the in-app health and
 incident features are rolled back with the API release (§7.1).
+
+---
+
+## 14. Backups (Phase 9b)
+
+Sources: PHASE-9B-CONTRACT (P9B-1 – P9B-23), ADR 0032, OPEN-QUESTIONS Q393–Q414. Owner: INFRA (image, scripts, timers,
+this section, runbooks), API (report endpoints, health component, alert rules, admin reads, verify/export commands).
+**Procedures: [BACKUP-RESTORE.md](BACKUP-RESTORE.md)** (setup, daily check, PITR restore, drill, tenant rows, Redis,
+media) and [ALERTS.md](ALERTS.md) (`backup_stale`, `wal_archive_stale`, `restore_drill_overdue`,
+`StoreplixBackupReportMissing`).
+
+How it fits together: PostgreSQL 16 on the DB host archives WAL continuously through pgBackRest (`archive_timeout` 60 s,
+async push) into an encrypted (`aes-256-cbc`) S3-compatible bucket in a separate account; systemd timers take a full
+backup Sunday and a differential Monday–Saturday at 02:00 Asia/Dhaka, run `pgbackrest check` hourly and report a status
+snapshot every 15 minutes. Every run, snapshot and restore drill is POSTed to the API's internal listener (`nginx:8001`,
+bearer `BACKUP_REPORT_TOKEN`); the API turns them into the `backups` health component (shown when
+`BACKUPS_MONITORED=true`), three alert rules and the read-only super-admin Backups page. Nothing can start a backup or
+restore from the web.
+
+### 14.1 Pinned versions
+| Component | Version | Where |
+|---|---|---|
+| PostgreSQL base image | `postgres:16.15-alpine3.24@sha256:aa6cb33c…` (2026-11-06) | `infrastructure/docker/postgres-backup/Dockerfile` (`PG_IMAGE`) |
+| pgBackRest | **2.60.0** (2026-10-18), built from the release tarball, SHA-256 checked | same Dockerfile (`PGBACKREST_VERSION`, `PGBACKREST_SHA256`) |
+| Runtime libraries (lz4, zstd, bz2, libxml2, openssl, curl, jq, bash) | Alpine 3.24 branch, not pinned to exact apk versions (Alpine removes superseded versions from its mirrors) | same Dockerfile |
+| S3-compatible server (dev/CI only) | SeaweedFS `chrislusf/seaweedfs:4.53@sha256:ccad23e1…` (2026-11-08) | `docker-compose.yml` `backup-s3` |
+
+Why SeaweedFS: MinIO stopped publishing community images in late 2025 and `minio/minio` is no longer listed on Docker
+Hub, so no tag/digest could be verified; SeaweedFS is Apache-2.0, actively released, and its S3 gateway supports what
+pgBackRest uses (path-style, multipart, batch delete, versioning). Bump all pins in one PR, ≥ 14 days after release,
+and let the `backup-restore` CI job prove the bump.
+
+### 14.2 Processes and schedule (DB host)
+| Unit | Schedule | Runs | Reports |
+|---|---|---|---|
+| `storeplix-backup-full.timer` | `Sun *-*-* 02:00:00 Asia/Dhaka` | `run-backup.sh full` (`pgbackrest backup --type=full`, expire after) | run `full` |
+| `storeplix-backup-differential.timer` | `Mon..Sat *-*-* 02:00:00 Asia/Dhaka` | `run-backup.sh differential` | run `differential` |
+| `storeplix-backup-check.timer` | `*-*-* *:17:00` | `run-backup.sh check` (`pgbackrest check`: WAL round trip) | run `archive_check` |
+| `storeplix-backup-status.timer` | `*:0/15` | `report-status.sh` (`pgbackrest info` + `pg_stat_archiver`) | status snapshot |
+
+All `Persistent=true` (a missed run starts at boot). Units: `infrastructure/backup/systemd/`; in the default topology
+each gets a drop-in that runs the script inside the DB container (BACKUP-RESTORE §2.6). Expire runs after every backup;
+`run-backup.sh expire` by hand is reported as kind `expire`. The API prunes `archive_check` runs after 90 days and
+snapshots after 7 days (`backups:prune`, daily 04:05 UTC); full/differential/expire runs and drills are kept.
+
+### 14.3 Environment
+Backup host (`/etc/storeplix/backup.env`, 0600, plain `KEY=value`; pgBackRest reads `PGBACKREST_*` natively, the
+rendered `/etc/pgbackrest/pgbackrest.conf` holds no secret):
+
+| Key | Example | Notes |
+|---|---|---|
+| `PGBACKREST_STANZA` | `storeplix` | the `archive_command` hard-codes it |
+| `PGBACKREST_REPO1_S3_BUCKET` / `_ENDPOINT` / `_REGION` / `_URI_STYLE` | `storeplix-backups-prod` / `https://…` / `ap-southeast-1` / `host` | `path` for MinIO/SeaweedFS-likes |
+| `PGBACKREST_REPO1_S3_KEY` / `_KEY_SECRET` | — | bucket-scoped key from the backup account (rw on the DB host, ro on the drill VM) |
+| `PGBACKREST_REPO1_CIPHER_PASS` | — | escrowed (Q413); a lost passphrase makes every backup useless |
+| `PGBACKREST_PG1_USER` | `postgres` | superuser the tool connects as (local socket) |
+| `BACKUP_REPORT_URL` | `http://<app-vm>:8001/api/v1/internal/backups` | internal listener only |
+| `BACKUP_REPORT_TOKEN` | — | same value as the API's; ≥ 32 characters |
+| `BACKUP_REPORTER_NAME` | `db-1` | first part of every run id |
+| `BACKUP_SPOOL_DIR` | `/var/spool/storeplix-backup` | undelivered reports, resent oldest first by the next run |
+
+API (web, workers, scheduler): `BACKUPS_MONITORED` (`true` in production), `BACKUPS_MODE` (`pgbackrest`),
+`BACKUP_REPORT_TOKEN`, `BACKUP_REPO_TYPE` / `_BUCKET` / `_REGION` / `_ENCRYPTED` (display only),
+`BACKUP_MEDIA_VERSIONING` / `_NONCURRENT_DAYS` / `_REPLICATED` (display only), `BACKUPS_RUNBOOK_URL`,
+`OBSERVABILITY_ALERT_BACKUP_MAX_AGE_HOURS` (26) / `_WAL_MAX_LAG_MINUTES` (10) / `_DRILL_MAX_AGE_DAYS` (35) — keep equal
+to the Prometheus `storeplix-backups` group (93600 s / 600 s / 3024000 s; parity test). `DB_RESTORE_*` only for a drill
+or recovery command. Production refuses to boot with a `BACKUP_REPORT_TOKEN` shorter than 32 characters or the
+`backups:fake` data flag present.
+
+Nginx: `infrastructure/nginx/conf.d/metrics.conf` serves `POST /api/v1/internal/backups/{runs,drills,status}` on `:8001`
+(64 KB body cap, private networks only); the public `api.conf` answers 404 for `/api/v1/internal/backups*`.
+
+### 14.4 Local and CI
+- Local lab: `docker compose --profile backups up -d --build postgres-pitr` — its own Postgres (`127.0.0.1:5433`, volume
+  `pgdata_pitr`) and SeaweedFS (`127.0.0.1:9000`, browser `:9001`); the dev `postgres`/`pgdata` are never touched
+  (BACKUP-RESTORE §9). Demo the screens without pgBackRest: `php artisan backups:fake --scenario=degraded` with
+  `BACKUPS_MONITORED=true` (refused in production; `--clear` removes it).
+- CI `backup-restore` (on changes to `infrastructure/backup/**`, the image, the verify command or migrations):
+  shellcheck, `systemd-analyze verify`, compose profile isolation, image build, stanza, full backup (encrypted, reported
+  201, replay 200), marker A → WAL switch → T → marker B → differential, `restore-drill.sh --docker` to T, all verify
+  checks pass, A present / B absent, drill reported, < 15 min, no secret in any log. Part of `ci-ok`.
+
+### 14.5 Rollback
+The backup tooling is additive: stopping the timers (`systemctl disable --now 'storeplix-backup-*.timer'`) stops backups
+but not archiving; `archive_mode` stays on and WAL keeps going to the repository until `postgresql.backup.conf` is
+removed and Postgres restarted — never do that without a replacement backup method. `BACKUPS_MONITORED=false` hides the
+health component and its alerts. The three platform tables are forward-only.
