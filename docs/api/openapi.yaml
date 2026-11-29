@@ -16,6 +16,15 @@ info:
     RestoreDrillCheckKey, RestoreDrillCheck, RestoreDrillDurations, RestoreDrillSummary, RestoreDrill,
     RestoreDrillListMeta, BackupRecoveryWindow, WalArchiveState, BackupWalStatus, BackupRepository, BackupLastDrill,
     BackupSummary, BackupPolicy, BackupOverview, BackupRunReportInput, RestoreDrillReportInput, BackupStatusReportInput.
+    1.29.0 QA re-gate (2026-11-29, same unmerged change, so no version bump; PHASE-9B §16): report inputs — every
+    date-time is RFC 3339 with a year 1970–9999 (`pattern`), finished_at − started_at ≤ 604,800 s for runs and drills
+    (422 validation_failed on started_at), tool_version / restored_from_label / release contain no control characters,
+    integer fields must be JSON integers (a numeric string, or a number written as 5.0 or 5e0, gets 422). A drill
+    reported `passed` without every mandatory check (MANDATORY_RESTORE_DRILL_CHECK_KEYS) is stored `failed` (still
+    201); checks_passed / checks_total count the stored checks only. BackupSummary: reported_at / stale from runs and
+    snapshots only in pgbackrest mode (drills count too in managed mode); drill_overdue_days set whenever the last
+    passed drill is more than 35 × 86,400 s old. Metric backup_last_report_timestamp_seconds is absent in managed mode
+    without snapshots. No new paths or schemas.
     1.28.0 (2026-11-28, Phase 9a observability; PHASE-9A-CONTRACT.md, ADR 0031; Q370–Q387 defaults accepted, Q388–Q392
     open). System: GET /health/ready (readiness: database, redis, queue, storage, gotenberg; 200 or 503 not_ready) and
     `X-Request-Id` on every response. Internal (never public): GET /internal/metrics (Prometheus text, bearer
@@ -27819,8 +27828,8 @@ paths:
         provider_call_duration_seconds{provider} (histogram), component_status{component,status}, redis_memory_used_ratio,
         alert_rule_firing{rule,component}, build_info{version,release}. Phase 9b (PHASE-9B §6.3):
         backups_monitored, backup_last_success_timestamp_seconds{kind} (kind full | differential | archive_check |
-        restore_drill), backup_last_run_failed{kind}, backup_last_report_timestamp_seconds,
-        wal_last_archived_timestamp_seconds, wal_archive_failing, backup_repo_size_bytes,
+        restore_drill), backup_last_run_failed{kind}, backup_last_report_timestamp_seconds (absent in managed mode while
+        no status snapshot exists), wal_last_archived_timestamp_seconds, wal_archive_failing, backup_repo_size_bytes,
         restore_drill_duration_seconds. No tenant, store or user label. Throttle `metrics` 60/min
         per IP.'
       security:
@@ -27850,7 +27859,8 @@ paths:
       operationId: reportInternalBackupRun
       description: 'PHASE-9B §4.2 (P9B-7, P9B-8). Sent by `infrastructure/backup/report-run.sh` after every pgBackRest
         full, differential, expire or check run. Idempotent by `run_id` (201 first time; 200 with the stored row on a
-        replay, nothing changes). `error` is truncated and redacted before it is stored. Requires `Authorization: Bearer <BACKUP_REPORT_TOKEN>` (constant-time
+        replay, nothing changes). `finished_at − started_at` ≤ 604,800 s (7 days), else 422 `validation_failed` on
+        `started_at`. `error` is truncated and redacted before it is stored. Requires `Authorization: Bearer <BACKUP_REPORT_TOKEN>` (constant-time
         compare; empty token → 404). Served only on the internal Nginx listener `:8001` (the public Nginx answers 404 for
         `/api/v1/internal/`). Body ≤ 64 KB. Throttle `backup-report` 60/min per IP. No session, no tenant header.'
       security:
@@ -27906,8 +27916,12 @@ paths:
       operationId: reportInternalRestoreDrill
       description: 'PHASE-9B §4.3 (P9B-14 – P9B-17). Sent by `infrastructure/backup/restore-drill.sh` at the end of a
         drill (passed or failed). The API assigns DRILL-n, sets check labels, recomputes `within_rto` from
-        `durations.total_seconds` and forces `result = failed` when any check failed. Idempotent by `run_id`. `notes` is
-        redacted. Requires `Authorization: Bearer <BACKUP_REPORT_TOKEN>` (constant-time
+        `durations.total_seconds` and forces `result = failed` when any check failed or when a drill reported `passed`
+        lacks a mandatory check (every RESTORE_DRILL_CHECK_KEYS key except `media_references_resolve`, which is
+        optional, and `within_rto`, which the API adds; `MANDATORY_RESTORE_DRILL_CHECK_KEYS`). Such a drill is still
+        stored and answered 201, with `result: failed`, and logged as `backup.drill_incomplete`. `checks_passed` /
+        `checks_total` count the stored checks only (a missing check is not counted). `finished_at − started_at` ≤
+        604,800 s, else 422 on `started_at`. Idempotent by `run_id`. `notes` is redacted. Requires `Authorization: Bearer <BACKUP_REPORT_TOKEN>` (constant-time
         compare; empty token → 404). Served only on the internal Nginx listener `:8001` (the public Nginx answers 404 for
         `/api/v1/internal/`). Body ≤ 64 KB. Throttle `backup-report` 60/min per IP. No session, no tenant header.'
       security:
@@ -56456,8 +56470,10 @@ components:
           $ref: '#/components/schemas/RestoreDrillResult'
         checks_passed:
           type: integer
+          description: Stored checks that passed.
         checks_total:
           type: integer
+          description: Stored checks (a mandatory check missing from the report is not counted; result is then failed).
     RestoreDrill:
       allOf:
       - $ref: '#/components/schemas/RestoreDrillSummary'
@@ -56592,14 +56608,19 @@ components:
           - type: 'null'
         drill_overdue_days:
           type: [integer, 'null']
+          description: Whole days since the last passed drill finished, set whenever it is more than 35 × 86,400 s old
+            (the restore_drill_overdue threshold, exact seconds); null when not overdue or when no drill has passed.
         next_drill_due_at:
           type: [string, 'null']
           format: date-time
         reported_at:
           type: [string, 'null']
           format: date-time
+          description: Newest report from the backup host. Mode pgbackrest — runs and status snapshots only (a drill comes
+            from the drill VM and does not count); mode managed — drills count too.
         stale:
           type: boolean
+          description: reported_at older than 2 × report_interval_minutes (P9B-9), with reported_at as above.
     BackupPolicy:
       type: object
       description: Read-only from config. Bucket and region in full; credentials, endpoint and passphrase never.
@@ -56696,7 +56717,8 @@ components:
           type: string
     BackupRunReportInput:
       type: object
-      description: PHASE-9B §4.2. Unknown keys ignored.
+      description: PHASE-9B §4.2. Unknown keys ignored. Integer fields must be JSON integers (a numeric string, or 5.0 /
+        5e0, gets 422).
       required: [run_id, kind, status, started_at, finished_at]
       properties:
         run_id:
@@ -56709,10 +56731,15 @@ components:
         started_at:
           type: string
           format: date-time
+          pattern: '^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$'
+          description: RFC 3339, year 1970–9999. ≤ finished_at and ≥ finished_at − 604,800 s (7 days); otherwise 422
+            on this field.
         finished_at:
           type: string
           format: date-time
-          description: ≥ started_at, ≤ now + 5 min, ≥ now − 30 days.
+          pattern: '^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$'
+          description: RFC 3339, year 1970–9999. ≥ started_at, ≤ now + 5 min, ≥ now − 30 days.
+
         label:
           type: [string, 'null']
           maxLength: 64
@@ -56731,9 +56758,13 @@ components:
         tool_version:
           type: [string, 'null']
           maxLength: 32
+          pattern: '^[^\x00-\x1F\x7F]*$'
+          description: No control characters.
     RestoreDrillReportInput:
       type: object
-      description: PHASE-9B §4.3. Unknown keys ignored; one entry per check key (duplicates → 422).
+      description: PHASE-9B §4.3. Unknown keys ignored; one entry per check key (duplicates → 422). Integer fields must
+        be JSON integers (a numeric string, or 5.0 / 5e0, gets 422). A `passed` result is stored as `failed` (201) unless
+        every key of MANDATORY_RESTORE_DRILL_CHECK_KEYS is present and every given check passed.
       required: [run_id, started_at, finished_at, target_time, result, durations, checks]
       properties:
         run_id:
@@ -56742,13 +56773,20 @@ components:
         started_at:
           type: string
           format: date-time
+          pattern: '^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$'
+          description: RFC 3339, year 1970–9999. ≤ finished_at and ≥ finished_at − 604,800 s (7 days); otherwise 422
+            on this field.
         finished_at:
           type: string
           format: date-time
+          pattern: '^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$'
+          description: RFC 3339, year 1970–9999. ≤ now + 5 min, ≥ now − 30 days.
         target_time:
           type: string
           format: date-time
-          description: ≤ started_at.
+          pattern: '^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$'
+          description: RFC 3339, year 1970–9999. ≤ started_at.
+
         result:
           $ref: '#/components/schemas/RestoreDrillResult'
         run_by:
@@ -56761,9 +56799,13 @@ components:
         restored_from_label:
           type: [string, 'null']
           maxLength: 64
+          pattern: '^[^\x00-\x1F\x7F]*$'
+          description: No control characters.
         recovered_to:
           type: [string, 'null']
           format: date-time
+          pattern: '^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$'
+          description: RFC 3339, year 1970–9999.
         durations:
           type: object
           required: [total_seconds]
@@ -56804,14 +56846,19 @@ components:
         release:
           type: [string, 'null']
           maxLength: 64
+          pattern: '^[^\x00-\x1F\x7F]*$'
+          description: No control characters.
     BackupStatusReportInput:
       type: object
-      description: PHASE-9B §4.4. Unknown keys ignored.
+      description: PHASE-9B §4.4. Unknown keys ignored. Integer fields must be JSON integers (a numeric string, or 5.0 /
+        5e0, gets 422).
       required: [reported_at, repository]
       properties:
         reported_at:
           type: string
           format: date-time
+          pattern: '^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$'
+          description: RFC 3339, year 1970–9999.
         reporter:
           type: [string, 'null']
           maxLength: 64
@@ -56819,9 +56866,13 @@ components:
         earliest_recovery_at:
           type: [string, 'null']
           format: date-time
+          pattern: '^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$'
+          description: RFC 3339, year 1970–9999.
         latest_recovery_at:
           type: [string, 'null']
           format: date-time
+          pattern: '^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$'
+          description: RFC 3339, year 1970–9999.
         repository:
           type: object
           required: [size_bytes, full_count, differential_count, wal_size_bytes, encrypted]
@@ -56850,6 +56901,8 @@ components:
               last_archived_at:
                 type: [string, 'null']
                 format: date-time
+                pattern: '^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$'
+                description: RFC 3339, year 1970–9999.
               last_archived_wal:
                 type: [string, 'null']
                 pattern: ^[0-9A-F]{24}$
@@ -56859,6 +56912,8 @@ components:
               last_failed_at:
                 type: [string, 'null']
                 format: date-time
+                pattern: '^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$'
+                description: RFC 3339, year 1970–9999.
               last_failed_wal:
                 type: [string, 'null']
                 pattern: ^[0-9A-F]{24}$

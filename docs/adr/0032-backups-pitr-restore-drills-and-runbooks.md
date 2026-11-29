@@ -16,7 +16,7 @@ that stopped three weeks ago, or the restore nobody tried. The team is small, ho
 near Singapore, and not every candidate provider offers managed Postgres with PITR.
 
 ## Decision
-1. **Self-run PostgreSQL 16 with pgBackRest** (pinned): continuous WAL archiving (`archive_timeout` 60 s, async push →
+1. **Self-run PostgreSQL 16 with pgBackRest** (pinned): continuous WAL archiving (`archive_timeout` 30 s, async push →
    RPO ≤ 5 min), full backup Sundays and differential the other days at 02:00 Asia/Dhaka, hourly `pgbackrest check`,
    time-based retention giving a 14-day PITR window. The repository is an S3-compatible bucket in a **separate cloud
    account** with pgBackRest `aes-256-cbc` encryption (passphrase in the secret manager plus offline escrow) and bucket

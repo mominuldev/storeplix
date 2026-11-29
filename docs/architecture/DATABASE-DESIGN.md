@@ -1578,6 +1578,13 @@ repo_size_bytes bigint · full_count int · differential_count int · wal_size_b
 jsonb null (`last_archived_at`, `last_archived_wal`, `failed_count`, `last_failed_at`, `last_failed_wal`,
 `archive_mode`) · created_at. IX(reported_at DESC). ~96 rows/day, kept 7 days.
 
+### Audit action `backup.tenant_rows_restored` (PHASE-9B §8.4, QA re-gate R9)
+Written by `backups:record-tenant-recovery` on the platform connection (`pgsql_admin` with RLS on), in **one transaction**
+with the System incident note. `tenant_id` = the recovered tenant; actor = the **operator** (`actor_type`
+`platform_user`). `meta`: `incident` (INC-n), `tables` (each once), `rows` (per table, or `{total}`), `total_rows`,
+`target_time` (ISO-8601 UTC), `reason`, **`reviewer_id`** (the second staff user; different from the actor), plus
+`platform_role` as for every platform actor.
+
 ## 6. Later-phase tables (Figma-only modules) — brief
 All tenant-owned, same conventions. Designed now so core tables don't need breaking changes.
 

@@ -23,7 +23,9 @@ serves three more internal paths, §9.3), DATABASE-DESIGN §7 and SECURITY §4 (
 quarterly), ADR 0010 "managed Postgres where available" (default is now self-run Postgres + pgBackRest, Q410 open),
 AGENT-CONTRACTS ownership for this phase only (§13: **INFRA** owns `docs/deployment/**`).
 Machine-readable spec: `docs/api/openapi.yaml` **v1.29.0** (tags `internal`, `admin-observability`). ADR **0032** (new).
-Product defaults: OPEN-QUESTIONS **Q393–Q414**.
+Product defaults: OPEN-QUESTIONS **Q393–Q414**; QA re-gate rows **Q415–Q417** (open, default in effect).
+**QA re-gate (2026-11-29):** the amendments are listed in [§16](#16-qa-re-gate-amendments-2026-11-29) and written into
+the sections below; openapi stays **1.29.0** (same unmerged change).
 
 ### Phase 9 split (roadmap, Q370)
 
@@ -101,8 +103,8 @@ runbooks an on-call engineer who did not build the system can follow under stres
 | # | Decision | Why |
 |---|---|---|
 | P9B-1 | **Scope** (Q393): 9b = 9.2 + 9.6; out list above | Backups and runbooks share reviewers (ops) |
-| P9B-2 | **Self-run PostgreSQL 16 + pgBackRest** (Q394, Q410 open): pgBackRest on the DB host; `wal_level=replica`, `archive_mode=on`, `archive_command='pgbackrest --stanza=storeplix archive-push %p'`, `archive_timeout=60`, `max_wal_senders ≥ 3`; `archive-async=y` with a local spool; `compress-type=zst`; `process-max=2`; stanza `storeplix`. **Managed Postgres** (provider PITR) is the documented alternative (`BACKUPS_MODE=managed`): no runs or snapshots are reported, the drill script restores via the provider and still reports (P9B-14) | Proven tool with PITR, parallel, encrypted S3 repos; ADR 0010's "managed where available" is not available at every BD-near provider |
-| P9B-3 | **Targets** (Q395): **RPO ≤ 5 min** (archive_timeout 60 s + async push; worst case a few minutes of WAL on a lost host), **RTO < 1 h** (restore + replay + verify), PITR window **14 days** | 9.2 AC; cost |
+| P9B-2 | **Self-run PostgreSQL 16 + pgBackRest** (Q394, Q410 open): pgBackRest on the DB host; `wal_level=replica`, `archive_mode=on`, `archive_command='pgbackrest --stanza=storeplix archive-push %p'`, `archive_timeout=30`, `max_wal_senders ≥ 3`; `archive-async=y` with a local spool; `compress-type=zst`; `process-max=2`; stanza `storeplix`. **Managed Postgres** (provider PITR) is the documented alternative (`BACKUPS_MODE=managed`): no runs or snapshots are reported, the drill script restores via the provider and still reports (P9B-14) | Proven tool with PITR, parallel, encrypted S3 repos; ADR 0010's "managed where available" is not available at every BD-near provider |
+| P9B-3 | **Targets** (Q395): **RPO ≤ 5 min** (archive_timeout 30 s + async push; worst case a few minutes of WAL on a lost host), **RTO < 1 h** (restore + replay + verify), PITR window **14 days** | 9.2 AC; cost |
 | P9B-4 | **Schedule** (Q396, Asia/Dhaka): **full Sunday 02:00**; **differential daily 02:00 except Sunday**; `pgbackrest check` (archive round trip) **hourly at :17**; status snapshot **every 15 min**; expiry runs automatically after each backup (an explicit `expire` run is reported when run by hand). systemd timers with `Persistent=true` | Low-traffic hour; weekly full keeps restore chains short |
 | P9B-5 | **Retention** (Q397): `repo1-retention-full-type=time`, `repo1-retention-full=14` (pgBackRest keeps the full needed to reach 14 days back, so 14–21 days on disk), `repo1-retention-diff=14`; WAL expires with its backups | PITR window = 14 days, no more |
 | P9B-6 | **Repository** (Q398, Q409 open): S3-compatible bucket in a **separate cloud account** (own credentials, no delete permission for the app account; the backup host's key may write and list but the bucket's lifecycle is managed only from the backup account), `repo1-cipher-type=aes-256-cbc`, passphrase in the secret manager **and** escrowed offline (Q413) — a lost passphrase makes every backup useless. Bucket versioning on, noncurrent versions 30 days | A compromised app host or account cannot delete backups; encryption at rest independent of the provider |
@@ -114,12 +116,12 @@ runbooks an on-call engineer who did not build the system can follow under stres
 | P9B-12 | **Alert rules** (Q403), appended to `config('observability.alerts')`, component `backups`, mirrored in Prometheus: `backup_stale` (sev2) newest successful full/differential > 26 h; `wal_archive_stale` (sev2) WAL failing / off / lag > 10 min; `restore_drill_overdue` (sev3) no passed drill within 35 days. `no_data` while not monitored, not configured, in `managed` mode (first two) or when the WAL state is unknown (second). Same evaluator, incidents and on-call mail as 9a (P9A-24) | One incident path |
 | P9B-13 | **Read-only super admin** (Q404): `view_system_health` (every staff role) reads the overview, runs, drills and drill detail; there is **no** write endpoint for staff. Policy shows the bucket name and region **in full** (designer decision; they are not credentials); endpoint URL, keys and passphrase never leave config | Restores are deliberate shell work with two people (§8.4); a web button is an attack surface |
 | P9B-14 | **Restore drill** (Q405, Q411 open): monthly, run by a person (`infrastructure/backup/restore-drill.sh --target <time> --run-by "<name>"`): provisions a scratch Postgres 16 (same image) on a separate VM or container, `pgbackrest restore --type=time --target=<T> --target-action=promote --delta` into it (stage **restore**), starts it and waits for recovery to finish (stage **wal_replay**), starts the API image against it and requests `/api/v1/health/ready` (check `api_boots`), runs `backups:verify-restore` (stage **verify**), tears down, posts the drill. **total = wall clock** incl. provisioning. Target default = now − 30 min | Measures the real RTO, not a lab number |
-| P9B-15 | **Twelve checks** (designer list, Figma `2159:12614`): `migrations_current`, `rls_enabled`, `roles_present`, `row_counts_sane`, `latest_row_before_target`, `tenant_reads_isolated`, `foreign_keys_valid`, `sequences_ahead`, `extensions_present`, `media_references_resolve` (verify command, §8.2), `api_boots` (script), `within_rto` (API: total ≤ `rto_seconds`). Result = **failed** if any check failed or the script reported failure; the API enforces it | A restore that starts but is wrong is worse than none |
+| P9B-15 | **Twelve checks** (designer list, Figma `2159:12614`): `migrations_current`, `rls_enabled`, `roles_present`, `row_counts_sane`, `latest_row_before_target`, `tenant_reads_isolated`, `foreign_keys_valid`, `sequences_ahead`, `extensions_present`, `media_references_resolve` (verify command, §8.2), `api_boots` (script), `within_rto` (API: total ≤ `rto_seconds`). Result = **failed** if any check failed, a mandatory check is missing (all but `media_references_resolve` and `within_rto`, §4.3) or the script reported failure; the API enforces it | A restore that starts but is wrong is worse than none |
 | P9B-16 | **Drill numbering**: `DRILL-n` from sequence `restore_drill_number_seq` (sqlite: max + 1 in the transaction), `restoreDrillReference()` pads to 4 digits | Figma "DRILL-n" |
-| P9B-17 | **Drill monthly, overdue after 35 days** (designer + PO): `drill_interval_days` 30, `drill_overdue_after_days` 35; `next_drill_due_at` = last passed drill + 30 d; `drill_overdue_days` = days since the last passed drill, set only when > 35 | Five days of grace |
+| P9B-17 | **Drill monthly, overdue after 35 days** (designer + PO): `drill_interval_days` 30, `drill_overdue_after_days` 35; `next_drill_due_at` = last passed drill + 30 d; overdue = more than 35 × 86,400 s since the last passed drill finished (exact seconds, as Prometheus); `drill_overdue_days` = whole days since it, set whenever the rule fires on that drill (§16 S8) | Five days of grace |
 | P9B-18 | **Redis is not backed up** (Q399): production Redis runs `appendonly yes`, `appendfsync everysec` (lose ≤ 1 s on a crash) and is otherwise disposable. Losing the instance loses: queued jobs not yet run, delayed jobs and retries, sessions (staff and merchants sign in again), cache, rate-limit counters, `onOneServer` locks, 9a windows/counters (2 h) and the 9c ISR cache. Recovery = runbook (§11, BACKUP-RESTORE "Redis lost"): scheduled sweeps re-dispatch their work (`payments:*`, `domains:check`, courier sync, campaigns/automations ticks, `tracking` outbox from Postgres), list what cannot be recovered (individual notification SMS/emails that were only queued) | Postgres is the system of record; Redis backups would restore stale jobs |
 | P9B-19 | **Object storage** (Q400): media/uploads bucket versioning on, noncurrent versions expire after **30 days**, replication to a bucket in the backup account when the provider supports it (`BACKUP_MEDIA_REPLICATED`); deletes in the app stay soft for 30 days by versioning. Documented, configured in the provider console by INFRA; the policy panel shows the three flags from env | Restored rows must find their files (`media_references_resolve`) |
-| P9B-20 | **One tenant's rows** (Q408): never restore the whole database for one merchant. Restore a copy to scratch at T, `php artisan backups:export-tenant-rows {tenant} --connection=pgsql_restore` writes one CSV per tenant table in FK order + manifest (counts, target time), staff import into a `recovery_<ticket>` schema and reconcile with reviewed `INSERT … SELECT … ON CONFLICT DO NOTHING` per table as `storeplix_owner`, **two people**, then `php artisan backups:record-tenant-recovery` writes the `audit_logs` row (`backup.tenant_rows_restored`, tenant = that tenant, platform actor, meta: incident reference, tables, row counts, target time) and a note on the incident. Cross-tenant only on the scratch copy (`// cross-tenant: tenant recovery export`) | Precise, reviewed, audited; no blanket rollback of other merchants |
+| P9B-20 | **One tenant's rows** (Q408): never restore the whole database for one merchant. Restore a copy to scratch at T, `php artisan backups:export-tenant-rows {tenant} --connection=pgsql_restore` writes one CSV per tenant table in FK order + manifest (counts, target time), staff import into a `recovery_<ticket>` schema and reconcile with reviewed `INSERT … SELECT … ON CONFLICT DO NOTHING` per table as `storeplix_owner`, **two people**, then `php artisan backups:record-tenant-recovery --operator=… --reviewer=…` writes the `audit_logs` row (`backup.tenant_rows_restored`, tenant = that tenant, platform actor = the operator, meta: incident reference, tables, row counts, target time, `reviewer_id`) and a note on the incident naming both, in one transaction (§8.4). Cross-tenant only on the scratch copy (`// cross-tenant: tenant recovery export`) | Precise, reviewed, audited; no blanket rollback of other merchants |
 | P9B-21 | **Local and CI** (Q406): docker compose **`backups` profile** (S3-compatible server + init, `postgres-pitr` from the pgBackRest image with its own volume, port 5433) — `docker compose up` without the profile is unchanged and the dev `postgres` is never touched. CI job `backup-restore` proves full + differential + PITR + verify end to end | Lab = production commands; CI catches a broken script |
 | P9B-22 | **Runbooks** (Q407, Q412 open): task-shaped files in `docs/deployment/`, written for the default topology (compose on VMs: 2 app VMs behind the LB, 1 DB VM running Postgres + pgBackRest + Redis, monitoring VM per Q390, drill VM on demand) with each assumption marked **ASSUMPTION (Q412)**; RUNBOOK.md stays the per-phase reference and points to them | AC 9.6: someone who did not build it can operate it |
 | P9B-23 | **Fake / dev path**: `php artisan backups:fake {--scenario=healthy|degraded|down|never} {--clear}` (refused in production) writes runs (5 weeks), drills (3, one failed), status snapshots and a fake WAL state honoured only outside production; with `BACKUPS_MONITORED=true` locally the screens and rules are demo-able and Playwright-testable without pgBackRest | Same as `health:fake` |
@@ -198,7 +200,18 @@ clone (documented provider CLI step, by hand), then runs the same verify/report 
 Controller checks `config('backups.report_token')`: empty → 404 `not_found`; missing/wrong bearer (`hash_equals`) →
 401 `unauthenticated`. Form Requests (`BackupRunReportRequest`, `RestoreDrillReportRequest`, `BackupStatusReportRequest`)
 validate exactly the openapi schemas; unknown keys ignored; times parsed as UTC; `finished_at`/`reported_at` ≤ now + 5
-min and ≥ now − 30 days; `started_at` ≤ `finished_at`. Writes through the **default connection** (app role has
+min and ≥ now − 30 days; `started_at` ≤ `finished_at`.
+- **Times** (A4): every date-time is RFC 3339 (`BackupReportRules::TIME`: `YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)`,
+  offset hours ≤ 14, `T`/`Z` in either case) with a year **1970–9999**; anything else (`yesterday`, year 0, year 10000)
+  → 422. Runs and drills: `finished_at − started_at` ≤ **604,800 s** (7 days), else 422 `validation_failed` on
+  `started_at`.
+- **Single-line text** (A4): `tool_version`, `restored_from_label` and `release` contain no control character
+  (`[\x00-\x1F\x7F]` → 422).
+- **Integers** (S7): integer fields (`size_bytes`, `durations.*`, `repository.*` counts and sizes, `archiver.failed_count`)
+  must be JSON integers (`integer:strict`): a numeric string (`"5"`) → 422, and so does a number written with a fraction
+  or exponent (`5.0`, `5e0`), which JSON decodes as a float.
+
+Writes through the **default connection** (app role has
 `SELECT, INSERT` on the three tables, §11). Log line `backup.reported` (kind, status, run_id) — never the body.
 
 ### 4.2 `POST /internal/backups/runs` → 201/200 `{data: BackupRun}`
@@ -211,6 +224,14 @@ in, stored ≤ 200 after `Redactor::text()`; `description` set by the API from t
 `durations.*` 0–86,400 and `total_seconds` ≥ sum of the given parts (422 otherwise); `notes` ≤ 2,000 (redacted). The API
 adds/overrides `within_rto` = `total_seconds ≤ rto_seconds` (snapshot `rto_seconds` stored on the row), sets labels,
 `checks_passed` / `checks_total`, `result = failed` when any check failed, assigns `number`.
+**Mandatory checks** (A5, P9B-15): a drill reported `passed` is stored **`failed`** (still **201**, the report is kept)
+unless every key of `MANDATORY_RESTORE_DRILL_CHECK_KEYS` is present — all of `RESTORE_DRILL_CHECK_KEYS` except
+`media_references_resolve` (optional: omitted without storage credentials, must pass when present) and `within_rto`
+(added by the API). API mirror: `RestoreDrill::MANDATORY_CHECKS` (same ten keys, same order). `checks_passed` /
+`checks_total` count the **stored** checks only (a missing check is not counted). The API logs `backup.drill_incomplete`
+(`run_id`, `missing` keys) when it does this to a new drill. A `run_id` already used by another drill is a replay
+(200); any other unique conflict (a DRILL number already taken) is tried up to 3 times with the next number and is then an error, never a
+replay.
 
 ### 4.4 `POST /internal/backups/status` → 202
 Stored unless `reported_at` ≤ the newest stored snapshot (then ignored, still 202). `archiver` segments match
@@ -230,6 +251,11 @@ Stored unless `reported_at` ≤ the newest stored snapshot (then ignored, still 
   {recovery_window_days, last_drill_result}` (big value "14 d" in place of uptime; `uptime_percent` still computed).
 - Rollup/samples as any component (P9A-20); excluded from platform uptime.
 - `BackupSummary` (§7.1) uses the same `BackupHealth` code so card and page agree.
+- **`reported_at` / `stale`** (A6, P9B-9): mode `pgbackrest` — the newest run or status snapshot only (a drill comes
+  from the drill VM, so it must not make a silent backup host look fresh); mode `managed` — the newest drill counts too
+  (it is the only report there).
+- **WAL `unknown`** with no reason when `archive_mode` is on and nothing has been archived yet (rule `no_data`) — current
+  behaviour, Q416.
 
 ## 6. Alert rules and metrics (owner API; mirror INFRA)
 
@@ -238,7 +264,7 @@ Stored unless `reported_at` ≤ the newest stored snapshot (then ignored, still 
 |---|---|---|---|---|---|
 | `backup_stale` | Base backup age | newest successful full/differential | > 26 h (or none once configured) | sev2 | `OBSERVABILITY_ALERT_BACKUP_MAX_AGE_HOURS` |
 | `wal_archive_stale` | WAL archiving | WAL state (P9B-9) | failing, off, or lag > 10 min | sev2 | `OBSERVABILITY_ALERT_WAL_MAX_LAG_MINUTES` |
-| `restore_drill_overdue` | Restore drill | newest passed drill | > 35 days (or none once configured) | sev3 | `OBSERVABILITY_ALERT_DRILL_MAX_AGE_DAYS` |
+| `restore_drill_overdue` | Restore drill | newest passed drill | > 35 × 86,400 s since it finished, exact seconds (or none once configured) | sev3 | `OBSERVABILITY_ALERT_DRILL_MAX_AGE_DAYS` |
 `condition` strings: "No successful base backup for 26 h", "WAL not archived for 10 min or archiving failing",
 "No passed restore drill for 35 days". Value sentences e.g. "Last successful base backup 31 h ago (threshold 26 h)".
 `AlertRules::KEYS` gains the three (order = `ALERT_RULE_KEYS`). Incidents, cleared/refired updates and mail per P9A-24.
@@ -248,6 +274,9 @@ Stored unless `reported_at` ≤ the newest stored snapshot (then ignored, still 
 passed), `storeplix_backup_last_run_failed{kind}` (0/1, newest run of that kind), `storeplix_backup_last_report_timestamp_seconds`,
 `storeplix_wal_last_archived_timestamp_seconds`, `storeplix_wal_archive_failing` (0/1, failing or off),
 `storeplix_backup_repo_size_bytes`, `storeplix_restore_drill_duration_seconds` (last passed). Absent when unknown.
+`storeplix_backup_last_report_timestamp_seconds` is **absent in managed mode while no status snapshot exists** (S8:
+monthly drills alone would keep `StoreplixBackupReportMissing` firing for weeks); in managed mode with snapshots it
+follows `reported_at` (drills included, A6).
 
 ### 6.3 Prometheus mirror (INFRA) — group `storeplix-backups` in `storeplix.rules.yml`:
 `StoreplixBackupStale`: `storeplix_backups_monitored == 1 and on() (time() - max(storeplix_backup_last_success_timestamp_seconds{kind=~"full|differential"}) > 26*3600)`;
@@ -282,11 +311,37 @@ a read-only key), `DRILL_API_IMAGE` (the production release image), `BACKUP_REPO
 container gets `DB_RESTORE_*` pointing at scratch and **no production credentials**; for `row_counts_sane` the script
 may pass `--compare-connection=pgsql_admin` only when run with `--compare` from an app VM (counts only). Always tears
 down scratch unless `--keep`; posts the drill even on failure (result failed, stages reached). Prints the DRILL-n.
+**As built (QA re-gate):** the WAL replay runs in a server that has the repository secrets and **no TCP listener**
+(`listen_addresses=''`); the replayed copy is then stopped and **verification runs in a separate container** (server
+started again without repository secrets) on a **drill-only network** created and removed by the run, where every TCP
+login needs a **per-run random SCRAM password** (`drill_pg_hba.conf`; never on a command line; `--keep` writes it to a
+0600 file). Only the restore and replay containers join the repository network `DRILL_DOCKER_NETWORK`; it is set
+explicitly for a repository that runs in Docker (lab, CI) and is **never guessed** — there is no default to
+`storeplix_default`. Option **`--target-timeline <current|latest|N|0xN>`** (not with `--managed`) and `--set <label>`.
+The script prints and exits with the result **the API stored** (A5: a missing mandatory check makes it failed). The
+repository image's entrypoint is **tini** (`/sbin/tini -s --`), so a failed `archive-push` child is reaped and never
+mistaken for a crashed server process.
 
 ### 8.2 `php artisan backups:verify-restore` (owner API)
 `{--connection=pgsql_restore} {--target=} {--compare-connection=} {--json}`. Connection `pgsql_restore` in
 `config/database.php` from `DB_RESTORE_HOST/PORT/DATABASE/USERNAME/PASSWORD` (never used by the app otherwise).
-**Refuses** when the restore connection resolves to the same host + port + database as the default connection.
+**Refuses** a restore connection that is production (S374, `App\Domain\Backups\Restore\RestoreConnection`; the same
+guard protects `backups:export-tenant-rows`):
+1. **Configuration** (`refusal()`): the default connection's name; anything whose settings — `url` parsed as Laravel
+   does — resolve to the same driver + host + port + database as the default connection, with host aliases resolved
+   (`localhost`, this machine's names, `127.0.0.1`, `::1`, `0.0.0.0` → local; names via DNS to their addresses); a
+   malformed URL; a restore connection without host or database, or with several hosts or read/write splits.
+2. **Live check** (`open()`, before anything is read, and **again after every reconnect**): the restore session takes a
+   random transaction-level advisory lock and the default connection (or another role of the same endpoint:
+   `--compare-connection`, `pgsql_admin`, `pgsql_owner`) looks for it in `pg_locks`; seen → refused. Nothing is written
+   on either side. A restore target **still in recovery** (a replica, an unpromoted copy) is refused; a default
+   connection that is a **standby with the same system identifier** is refused (locks do not reach a standby). When
+   production is **unreachable** (DNS, refused, timeout, starting up — the normal drill, `DB_HOST=….invalid`) it goes
+   on; when production **answers but cannot be checked** (wrong password, no `pg_hba` entry) it is refused. With
+   `--compare-connection`, the copy must not be that source either (marker only; a replica is a fine source).
+Residual risks (SECURITY S374): transaction poolers between the tool and either server are **not tested**; a Unix-socket
+host is covered **only by the live check**; a route that **looks unreachable while production is up** (a firewall
+dropping the probe, split DNS) lets the tool go on, so the drill VM must have no route to production.
 Read-only (`SET default_transaction_read_only = on`, `statement_timeout` 60 s), except check 6 which runs in a rolled-back
 transaction. Checks (each `{key, passed, detail}`; JSON on stdout; exit 1 on any fail):
 1. `migrations_current` — `migrations` table equals the release's migration files ("2 migrations not applied").
@@ -309,11 +364,16 @@ transaction. Checks (each `{key, passed, detail}`; JSON on stdout; exit 1 on any
 ### 8.3 Scheduled + console (API) — `backups:prune` daily 04:05 UTC (`archive_check` runs > 90 d, status snapshots
 > 7 d; full/differential/expire runs and drills kept); `backups:fake` (P9B-23).
 ### 8.4 Tenant rows (P9B-20, API) — `backups:export-tenant-rows {tenant} {--connection=pgsql_restore} {--tables=*}
-{--out=}`: refuses the default connection; CSV per tenant table (`RlsTables::TENANT` order resolved by FK
-dependencies), `manifest.json` (tenant, target, counts, release). `backups:record-tenant-recovery {tenant}
---incident=INC-n --operator=<staff email> --tables= --rows= --target= --reason=` (operator must be active staff with
-`manage_incidents`; incident must exist): one `audit_logs` row `backup.tenant_rows_restored` with platform actor +
-tenant id, and an incident note (System). Both on `pgsql_admin`, marked `// cross-tenant: tenant recovery`.
+{--target=} {--out=}`: refuses production (§8.2 guard); CSV per tenant table (`RlsTables::TENANT` order resolved by FK
+dependencies), `manifest.json` (tenant, target, counts, release); files 0600 in a 0700 directory of the current user,
+never overwritten. `backups:record-tenant-recovery {tenant} --incident=INC-n --operator=<staff email>
+--reviewer=<staff email> --tables= --rows= --target= --reason=` (R9): **`--reviewer` is required**; operator and
+reviewer must each be **active staff whose role holds `manage_incidents`** and **different user ids**; the incident
+must exist; each table appears **at most once** in `--tables` (add up its rows); `--rows` one total or one count per
+table. Writes one `audit_logs` row `backup.tenant_rows_restored` (tenant id = that tenant, **actor = the operator** as
+platform user; meta: incident, tables, rows, total_rows, target_time, reason, **`reviewer_id`**) and a System incident
+note that **names both** ("Operator: … Reviewer: …"), **in one transaction** on the platform connection (`pgsql_admin`
+with RLS on), so both are saved or neither; marked `// cross-tenant: tenant recovery`.
 
 ## 9. Infrastructure (owner INFRA)
 ### 9.1 Compose `backups` profile (in `docker-compose.yml`): `backup-s3` (127.0.0.1:9000/9001), `backup-s3-init` (bucket
@@ -355,6 +415,11 @@ replay), shellcheck on `infrastructure/backup/*.sh`, `systemd-analyze verify` on
 | `BACKUP-RESTORE.md` | First setup (§3.3), daily checks, **full PITR restore of production** (decision owner, maintenance page, stop writers, restore to a new data directory, `--type=time`, verify, switch, re-enable), **restore drill** step by step, **one tenant's rows** (§8.4, two people), Redis lost (P9B-18 list), object storage restore of a version, passphrase/credential rotation, managed-mode variant, timings from the last drill |
 | `INCIDENT-RESPONSE.md` | Severities sev1–3 with examples, roles (incident lead, comms = support), super-admin incident workflow (open, post updates, resolve, cause), when to roll back vs fix forward, post-incident review template; links Phase 9d security playbook later |
 | `ALERTS.md` | One anchored playbook per alert: the 7 from 9a (moved from RUNBOOK §13.4) + `backup_stale`, `wal_archive_stale`, `restore_drill_overdue`, `StoreplixBackupReportMissing`, `StoreplixScrapeDown`: meaning, check, do, escalate |
+QA re-gate: BACKUP-RESTORE.md's drill and `--keep` steps follow §8.1 as built (replay without a TCP listener,
+verification container on the drill-only network with the per-run SCRAM password, `--target-timeline`, explicit
+`DRILL_DOCKER_NETWORK`); the record step passes `--reviewer` (§8.4). **Go-live blockers** (R5, product owner
+2026-11-29): `compose.prod.yml`, release image publishing, a deploy workflow and a storefront Dockerfile do not exist and
+are recorded in `docs/deployment/README.md` §7 (Q412).
 RUNBOOK.md keeps its sections and gets a pointer line at §7 (→ ROLLBACK.md), §8 (→ DEPLOY.md), §13.4 (→ ALERTS.md),
 a new §14 "Backups (Phase 9b)" with env + processes + pointers. The Prometheus `runbook` annotations point to ALERTS.md.
 
@@ -414,7 +479,8 @@ openapi **1.29.0**. `packages/types`: `InternalComponentKey` + `backups`, `HEALT
 labels, `RestoreDrillCheck`, `RestoreDrillDurations`, `restoreDrillReference`, `RestoreDrillSummary`, `RestoreDrill`,
 filters/meta, `BackupRecoveryWindow`, `WalArchiveState`, `BackupWalStatus`, `BackupRepository`, `BackupLastDrill`,
 `BackupSummary`, `BackupPolicy`, `BackupOverview`, report inputs (`BackupRunReportInput`, `RestoreDrillReportInput`,
-`BackupStatusReportInput`), `BACKUP_LIMITS`, `BACKUP_RUN_ID_PATTERN`, `WAL_SEGMENT_PATTERN`, `BACKUP_AUDIT_ACTIONS`,
+`BackupStatusReportInput`), `BACKUP_LIMITS` (+ `spanMaxSeconds`, re-gate), `MANDATORY_RESTORE_DRILL_CHECK_KEYS`,
+`BACKUP_REPORT_TIME_PATTERN`, `BACKUP_REPORT_LINE_PATTERN` (re-gate), `BACKUP_RUN_ID_PATTERN`, `WAL_SEGMENT_PATTERN`, `BACKUP_AUDIT_ACTIONS`,
 `formatBackupBytes`. `packages/api-client`: `admin.backups.{overview, runs, drills, drill}` (no write method),
 `adminBackupRunQuery`, `adminRestoreDrillQuery`; tests `phase9b.test.ts` (+ `phase9a.test.ts` counts 9 internal / 10
 rules). The internal report endpoints have no client method (shell reporters only). Super-admin `ICONS` gained
@@ -465,8 +531,14 @@ did not write them performs DEPLOY.md, ROLLBACK.md (previous image) and the BACK
 - **S364** report endpoints: bearer required, constant-time compare, empty token = 404, never on the public Nginx
   (`api.conf` 404 test + `metrics.conf` allow list), 64 KB body cap, limiter.
 - **S365** `BACKUP_REPORT_TOKEN` ≥ 32 chars in production (boot refusal); never logged; rotation documented.
-- **S366** report free text (`error`, `notes`, check `detail`) truncated + redacted, stored and rendered as plain text
-  (no `dangerouslySetInnerHTML`).
+- **S366** report free text (`error`, `notes`, check `detail`) redacted, then truncated, stored and rendered as plain
+  text (no `dangerouslySetInnerHTML`). Redacted shapes (S2, `BackupText`): URL credentials incl. an empty user
+  (`redis://:pass@host`) and raw `@` or `/` in the password (up to the last `@` of the word); `--password x` style
+  options; `key=value`, JSON (`"password": "x"`, escaped quotes) and `=>` secrets; a secret-named label followed by
+  `Bearer`/`Basic`/`Digest`/`Token`/`ApiKey` (the scheme stays, the credential goes); AWS key ids; bare 40-char
+  AWS-style secrets and runs of 64+ base64 characters that look random (hex and lower-case paths stay); then the shared
+  `Redactor`. Control characters are removed first. When a secret's end is ambiguous more text goes. **Fails closed**:
+  any regex error → the whole field is stored as `[redacted]`.
 - **S367** idempotency: unique `run_id`, replay changes nothing, race-safe.
 - **S368** no web action can start a backup, restore, drill or delete (route list scan: no non-GET under
   `/admin/backups`).
@@ -478,15 +550,20 @@ did not write them performs DEPLOY.md, ROLLBACK.md (previous image) and the BACK
   delete (runbook check + `pgbackrest info` shows `cipher: aes-256-cbc` in the CI job).
 - **S373** backup scripts: no secret on a command line or in a report/log (env only; CI grep of script output for the
   dev keys).
-- **S374** `verify-restore` and `export-tenant-rows` refuse the default (production) connection; verify is read-only.
-- **S375** tenant recovery: export limited to one tenant, operator must hold `manage_incidents`, audit row
-  `backup.tenant_rows_restored` + incident note, cross-tenant marker allowlisted in the arch test.
+- **S374** `verify-restore` and `export-tenant-rows` refuse production by configuration **and** by the live check
+  (§8.2: advisory-lock marker, rerun on reconnect, recovery / same-system-identifier standby refused, unreachable →
+  continue, answers-but-uncheckable → refuse); every restore session is read-only (`default_transaction_read_only` as a
+  connection option, kept across reconnects).
+- **S375** tenant recovery: export limited to one tenant (private files, no overwrite); operator **and a different
+  reviewer** (active staff, `manage_incidents`); audit row `backup.tenant_rows_restored` (actor = operator,
+  `meta.reviewer_id`) + incident note naming both, in one platform-connection transaction; each table once;
+  cross-tenant marker allowlisted in the arch test.
 - **S376** `backups:fake` refused in production (command + boot check).
 - **S377** gauges carry no tenant / host / bucket labels.
 
 ### 14.3 Acceptance criteria
 1. With the `backups` profile, a full and a differential backup land encrypted in the bucket and WAL is archived within
-   60 s of activity; the API shows each run.
+   60 s of activity; the API shows each run. (QA measured 59.3 s with `archive_timeout=60`: no margin. PO 2026-11-29: lowered to **30 s**, Q415.)
 2. `restore-drill.sh` restores to a chosen time, all twelve checks pass, the drill reports DRILL-n with stage durations,
    and total < 1 h for the production-sized database (first production drill recorded; locally/CI < 15 min).
 3. Stopping archiving, aging a backup past 26 h or a drill past 35 days turns the `backups` card down/degraded, fires
@@ -506,3 +583,21 @@ did not write them performs DEPLOY.md, ROLLBACK.md (previous image) and the BACK
   (the designer's 15-minute interval × 2 to avoid flapping).
 - Drill durations: Figma shows restore, WAL replay, verification and total; provisioning time is inside total only.
 - The drawer's "run by" is free text from the drill report (the person's name), not a staff account.
+
+## 16. QA re-gate amendments (2026-11-29)
+Code is the source of truth; each item is written into the section named. openapi stays **1.29.0** (same unmerged
+change; the info text has a "1.29.0 QA re-gate" paragraph). `packages/types` / `packages/api-client` updated with it.
+
+| QA id | Change | Where |
+|---|---|---|
+| A4 | RFC 3339 date-times, year 1970–9999; `finished_at − started_at` ≤ 604,800 s for runs and drills (422 on `started_at`); no control characters in `tool_version`, `restored_from_label`, `release` | §4.1; openapi report inputs (`pattern`); `BACKUP_REPORT_TIME_PATTERN`, `BACKUP_REPORT_LINE_PATTERN`, `BACKUP_LIMITS.spanMaxSeconds` |
+| S7 | Integer fields must be JSON integers; numeric strings (and `5.0` / `5e0`) → 422 | §4.1; openapi input descriptions |
+| A5 | `passed` drill without every mandatory check → stored `failed`, 201; counts = stored checks; log `backup.drill_incomplete` | §4.3, P9B-15; `MANDATORY_RESTORE_DRILL_CHECK_KEYS` = `RestoreDrill::MANDATORY_CHECKS` |
+| R9 | `--reviewer` required, active staff with `manage_incidents`, different user from `--operator`; `meta.reviewer_id`; actor = operator; note names both; one `pgsql_admin` transaction; each table once | §8.4, S375; SECURITY §4; DATABASE-DESIGN §5.18 |
+| A6 | `reported_at` / `stale`: runs + snapshots in `pgbackrest` mode; drills count too in `managed` | §5; openapi/types `BackupSummary.reported_at` |
+| S8 | Overdue = > 35 × 86,400 s since the last passed drill; `drill_overdue_days` = whole days, set whenever the rule fires on that drill; `storeplix_backup_last_report_timestamp_seconds` absent in managed mode without snapshots | P9B-17, §6.1, §6.2; openapi/types |
+| S374 | Same-database guard: URL parsing + host aliases, then the live advisory-lock check (rerun on reconnect; recovery target and same-identifier standby refused; unreachable → go on; answers but uncheckable → refuse); residual risks | §8.2, §14.2; SECURITY §4 |
+| S2 / S366 | Redacted shapes listed; redaction fails closed | §14.2; SECURITY §4 |
+| Drill script | Replay with repository secrets and no TCP listener; verification in a separate container, drill-only network, per-run SCRAM password, no repository secrets; `--target-timeline`; no default network; tini entrypoint | §8.1, §11 |
+| R5 | `compose.prod.yml`, image publishing, deploy workflow, storefront Dockerfile = go-live blockers (`docs/deployment/README.md` §7) | §11; OPEN-QUESTIONS Q412 |
+| — | New open rows: Q415 AC 1 margin, Q416 WAL `unknown` before the first archive, Q417 provider reconciliation policies (BACKUP-RESTORE §4.6) | OPEN-QUESTIONS; §5, §14.3 |

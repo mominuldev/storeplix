@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   ALERT_RULE_KEYS, BACKUP_ALERT_RULE_KEYS, BACKUP_AUDIT_ACTIONS, BACKUP_RUN_ID_PATTERN, BACKUP_RUN_KINDS, BACKUP_RUN_KIND_LABELS,
-  HEALTH_COMPONENTS, RESTORE_DRILL_CHECK_KEYS, RESTORE_DRILL_CHECK_LABELS, WAL_SEGMENT_PATTERN,
+  BACKUP_LIMITS, BACKUP_REPORT_LINE_PATTERN, BACKUP_REPORT_TIME_PATTERN,
+  HEALTH_COMPONENTS, MANDATORY_RESTORE_DRILL_CHECK_KEYS, RESTORE_DRILL_CHECK_KEYS, RESTORE_DRILL_CHECK_LABELS, WAL_SEGMENT_PATTERN,
   formatBackupBytes, restoreDrillReference,
   type BackupStatusReportInput, type MonitoredComponentKey, type RestoreDrillReportInput,
 } from '@storeplix/types';
@@ -45,6 +46,26 @@ describe('PHASE-9B constants', () => {
     expect(Object.keys(RESTORE_DRILL_CHECK_LABELS)).toEqual([...RESTORE_DRILL_CHECK_KEYS]);
     expect(RESTORE_DRILL_CHECK_LABELS.within_rto).toBe('Finished under 1 h');
     expect(BACKUP_AUDIT_ACTIONS).toEqual(['backup.tenant_rows_restored']);
+  });
+
+  it('mandatory drill checks: all but media_references_resolve and within_rto, in display order (QA re-gate A5)', () => {
+    expect(MANDATORY_RESTORE_DRILL_CHECK_KEYS).toHaveLength(10);
+    expect(RESTORE_DRILL_CHECK_KEYS.filter((k) => !MANDATORY_RESTORE_DRILL_CHECK_KEYS.includes(k))).toEqual(['media_references_resolve', 'within_rto']);
+    expect(MANDATORY_RESTORE_DRILL_CHECK_KEYS).toEqual(RESTORE_DRILL_CHECK_KEYS.filter((k) => MANDATORY_RESTORE_DRILL_CHECK_KEYS.includes(k)));
+  });
+
+  it('report time, single-line text and span limits (QA re-gate A4)', () => {
+    expect(BACKUP_LIMITS.spanMaxSeconds).toBe(604800);
+    for (const ok of ['2026-11-29T03:00:00Z', '1970-01-01T00:00:00Z', '9999-12-31T23:59:59.123456789+14:00', '2026-11-29t03:00:00z']) {
+      expect(BACKUP_REPORT_TIME_PATTERN.test(ok)).toBe(true);
+    }
+    for (const bad of ['1969-12-31T23:59:59Z', '10000-01-01T00:00:00Z', '2026-11-29 03:00:00Z', '2026-11-29T03:00:00', 'yesterday', '2026-11-29T03:00:00+15:00']) {
+      expect(BACKUP_REPORT_TIME_PATTERN.test(bad)).toBe(false);
+    }
+    expect(BACKUP_REPORT_LINE_PATTERN.test('pgBackRest 2.54.2')).toBe(true);
+    expect(BACKUP_REPORT_LINE_PATTERN.test('a\u0000b')).toBe(false);
+    expect(BACKUP_REPORT_LINE_PATTERN.test('a\nb')).toBe(false);
+    expect(BACKUP_REPORT_LINE_PATTERN.test('a\u007fb')).toBe(false);
   });
 
   it('drill reference pads to 4 digits', () => {

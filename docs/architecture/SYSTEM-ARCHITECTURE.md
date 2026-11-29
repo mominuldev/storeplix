@@ -130,7 +130,7 @@ logical DBs for cache vs queues. Storefront HTML cached at Cloudflare edge with 
 
 ## 9. Backups and recovery (decided in Phase 9b: PHASE-9B-CONTRACT, ADR 0032)
 - **PostgreSQL** (system of record): self-run 16 with **pgBackRest** (managed provider PITR is the documented
-  alternative, Q410) — continuous WAL archiving (`archive_timeout` 60 s, RPO ≤ 5 min), full backup Sunday + differential
+  alternative, Q410) — continuous WAL archiving (`archive_timeout` 30 s, RPO ≤ 5 min), full backup Sunday + differential
   daily at 02:00 Asia/Dhaka, 14-day PITR window, repository in an S3-compatible bucket in a **separate account**,
   encrypted (aes-256-cbc). RTO target < 1 h, proven by a **monthly timed restore drill** into a scratch database with
   twelve checks (`backups:verify-restore`).

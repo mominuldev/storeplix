@@ -6198,6 +6198,13 @@ export const RESTORE_DRILL_CHECK_KEYS: readonly RestoreDrillCheckKey[] = [
   'tenant_reads_isolated', 'foreign_keys_valid', 'sequences_ahead', 'extensions_present', 'media_references_resolve',
   'api_boots', 'within_rto',
 ];
+/** P9B-15 (QA re-gate A5): checks a drill reported `passed` must contain, or the API stores it `failed` (still 201) and
+ *  logs `backup.drill_incomplete`. Every key but `media_references_resolve` (optional: omitted without storage
+ *  credentials, must pass when present) and `within_rto` (added by the API). Mirrors `RestoreDrill::MANDATORY_CHECKS`. */
+export const MANDATORY_RESTORE_DRILL_CHECK_KEYS: readonly RestoreDrillCheckKey[] = [
+  'migrations_current', 'rls_enabled', 'roles_present', 'row_counts_sane', 'latest_row_before_target',
+  'tenant_reads_isolated', 'foreign_keys_valid', 'sequences_ahead', 'extensions_present', 'api_boots',
+];
 export const RESTORE_DRILL_CHECK_LABELS: Record<RestoreDrillCheckKey, string> = {
   migrations_current: 'Migrations current',
   rls_enabled: 'RLS enabled on all RLS tables',
@@ -6247,7 +6254,9 @@ export interface RestoreDrillSummary {
   /** policy rto (3600). */
   target_seconds: number;
   result: RestoreDrillResult;
+  /** Stored checks that passed. */
   checks_passed: number;
+  /** Stored checks only: a mandatory check missing from the report is not counted (and the result is `failed`). */
   checks_total: number;
 }
 export interface RestoreDrill extends RestoreDrillSummary {
@@ -6318,10 +6327,13 @@ export interface BackupSummary {
   wal: BackupWalStatus;
   repository: BackupRepository;
   last_drill: BackupLastDrill | null;
-  /** Days since the last passed drill, only when over the overdue threshold (35 days); null when not overdue. */
+  /** Whole days since the last passed drill finished, set whenever it is more than 35 × 86,400 s old (the
+   *  `restore_drill_overdue` threshold in exact seconds, so 35 days + 1 s gives 35); null when not overdue or no drill
+   *  has passed. */
   drill_overdue_days: number | null;
   next_drill_due_at: string | null;
-  /** Newest report of any kind from the backup host. */
+  /** Newest report from the backup host: mode `pgbackrest` — runs and status snapshots only (a drill comes from the
+   *  drill VM and does not count); mode `managed` — drills count too. */
   reported_at: string | null;
   /** reported_at older than 2 × report_interval_minutes (P9B-9). */
   stale: boolean;
@@ -6360,6 +6372,10 @@ export interface BackupOverview {
 }
 
 // ----- Machine reports (internal listener, bearer BACKUP_REPORT_TOKEN; never called by the SPAs) -----
+// QA re-gate (PHASE-9B §16): every date-time is RFC 3339 with a year 1970–9999 (BACKUP_REPORT_TIME_PATTERN);
+// finished_at − started_at ≤ BACKUP_LIMITS.spanMaxSeconds for runs and drills (else 422 on started_at); every number
+// field must be a JSON integer (a numeric string, or 5.0 / 5e0, gets 422); tool_version, restored_from_label and
+// release contain no control characters (BACKUP_REPORT_LINE_PATTERN).
 /** POST /internal/backups/runs — idempotent by run_id. */
 export interface BackupRunReportInput {
   run_id: string;
@@ -6409,7 +6425,15 @@ export interface BackupStatusReportInput {
 export const BACKUP_LIMITS = {
   runIdMax: 80, labelMax: 64, reporterMax: 64, toolVersionMax: 32, errorMax: 200, notesMax: 2000, runByMax: 80,
   checkDetailMax: 200, secondsMax: 86400, maxAgeDays: 30,
+  /** finished_at − started_at of a run or drill (7 days). */
+  spanMaxSeconds: 604800,
 } as const;
+/** Report date-times: RFC 3339, years 1970–9999, offset up to ±14:59 (BackupReportRules::TIME). */
+export const BACKUP_REPORT_TIME_PATTERN =
+  /^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$/;
+/** tool_version, restored_from_label, release: no control characters (BackupReportRules::LINE). */
+// eslint-disable-next-line no-control-regex
+export const BACKUP_REPORT_LINE_PATTERN = /^[^\x00-\x1F\x7F]*$/;
 export const BACKUP_RUN_ID_PATTERN = /^[A-Za-z0-9._:-]{8,80}$/;
 export const WAL_SEGMENT_PATTERN = /^[0-9A-F]{24}$/;
 export type BackupAuditAction = 'backup.tenant_rows_restored';

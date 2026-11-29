@@ -89,6 +89,27 @@ domain-to-store mapping, platform admin access, availability of storefronts.
 - **Dependencies:** Dependabot/Renovate, `composer audit` and `pnpm audit --prod` in CI (fail on high).
 - **Backups (9b, T49):** encrypted PITR (pgBackRest, 14 days); restore drill **monthly** (timed, twelve checks, overdue after
   35 days); backups in a separate account/bucket; reports into the API on the internal listener only; no web restore.
+- **Backup report text (9b re-gate, S366 / QA S2):** `error`, `notes` and check `detail` are redacted, then truncated
+  (`BackupText`). Shapes removed: URL credentials, including an empty user (`redis://:pass@host`) and raw `@` or `/` in the
+  password; `--password x` style options; `key=value`, JSON (`"password": "x"`) and `=>` secrets; a secret-named label
+  followed by `Bearer` / `Basic` (the scheme stays, the credential goes); AWS key ids and 40-char secrets; runs of 64+
+  base64 characters that look random (the repository passphrase); then the shared `Redactor`. Control characters go
+  first. Redaction **fails closed**: a regex error stores `[redacted]` for the whole field.
+- **Restore tools never touch production (9b re-gate, S374):** `backups:verify-restore` and `backups:export-tenant-rows`
+  open the copy through `RestoreConnection`: (1) configuration — the default connection's name, or the same driver +
+  host + port + database after parsing `url` and resolving host aliases (localhost / this machine / loopback → local,
+  names → DNS addresses), is refused; (2) a live check before the first read and after every reconnect — the restore
+  session holds a random advisory lock and the default connection (or another role of the same endpoint) looks for it in
+  `pg_locks`; a restore target still in recovery and a default standby with the same system identifier are refused;
+  unreachable production → go on; production that answers but cannot be checked → refused. Sessions are read-only.
+  **Residual risks:** transaction poolers are not tested; a Unix-socket host is covered only by the live check; a route
+  that looks unreachable while production is up (dropped probe, split DNS) lets the tool go on — the drill VM must have
+  no route to production.
+- **Tenant row recovery (9b re-gate, S375 / QA R9):** `backups:record-tenant-recovery` needs `--operator` and
+  `--reviewer`, two different active staff users whose roles hold `manage_incidents`; each table at most once in
+  `--tables`. The `backup.tenant_rows_restored` audit row (actor = the operator, `meta.reviewer_id`) and the System
+  incident note naming both are written in one transaction on the platform connection (`pgsql_admin`). Exports are 0600
+  files in a private 0700 directory and never overwrite.
 - **Data protection:** customer PII export/delete endpoints per tenant (Phase 8); logs exclude PII bodies.
 - **Secrets (5b):** production secrets come only from the secret manager: `APP_KEY`, `INTEGRATION_CREDENTIALS_KEY`
   (+ `_PREVIOUS_KEYS` during a rotation), the three DB role passwords, `STOREFRONT_API_KEY`, `REVALIDATE_SECRET`,
