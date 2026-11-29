@@ -1,7 +1,8 @@
 # Operations runbooks (`docs/deployment/`)
 
 For the engineer on call — including someone who did not build Store Plix. Every procedure here has exact commands,
-what you should see, the decision points, and a time budget. If a step does not match reality, stop, ask in the
+what you should see, the decision points, and a time budget. **Deploy, rollback and production restore cannot be run yet:
+[§7 Go-live blockers](#7-go-live-blockers).** If a step does not match reality, stop, ask in the
 on-call channel, and fix the runbook afterwards (PR to this folder).
 
 ## 1. Index
@@ -31,7 +32,11 @@ on-call channel, and fix the runbook afterwards (PR to this folder).
    to say to merchants.
 
 Never, under stress or otherwise: `docker compose down -v`, `FLUSHALL`, `migrate:rollback` or `migrate:fresh` in
-production, deleting files from `pg_wal`, restoring over the live database volume.
+production, deleting files from `pg_wal`, restoring over the live database volume, starting a second Postgres on a volume
+that is in use, turning archiving on for a restored database before it is accepted, or starting workers after a restore
+before the providers are reconciled ([BACKUP-RESTORE.md §4](BACKUP-RESTORE.md#4-full-pitr-restore-of-production)).
+**Never run a command from these runbooks on a development machine**: they are for production VMs. To practise, use only
+[BACKUP-RESTORE.md §9](BACKUP-RESTORE.md#9-local-lab-backups-profile).
 
 ## 3. Topology
 
@@ -64,9 +69,11 @@ update this section first, then the runbooks.
 
 Assumptions the commands rely on (ASSUMPTION Q412):
 - App VMs `app-1`, `app-2`; DB VM `db-1`; everything under `/opt/storeplix` with `compose.prod.yml` and `.env`
-  (`STOREPLIX_TAG` = release tag; `PGDATA_VOLUME` = the DB data volume name on db-1); `RELEASE` file = running tag.
-- Images from GHCR tagged with the release tag (ADR 0010). The `migrate` service = API image with owner credentials.
-- The database container uses the postgres-backup image, superuser `postgres`, env file `/etc/storeplix/backup.env`.
+  (`STOREPLIX_TAG` = release tag; `PGDATA_VOLUME` / `REDISDATA_VOLUME` = the data volumes on db-1). On the app VMs also:
+  `RELEASE` = the tag of the last **finished** deploy, `PREVIOUS` = the tag before it, `env-history/<tag>.env` (0700), and
+  on app-1 `deploys.log` (DEPLOY §3–§5). **`compose.prod.yml` does not exist yet (§7).**
+- Images from a registry, tagged with the release tag (ADR 0010 plans GHCR; **nothing publishes them yet, §7**). The `migrate` service = API image with owner credentials.
+- The database container uses the postgres-backup image with its own entrypoint (`tini` is PID 1), superuser `postgres`, env file `/etc/storeplix/backup.env`.
 - `:8001` on app VMs is reachable only from db-1, the drill VM and the monitoring VM; never on the load balancer.
 - Staff reach Grafana over VPN or `ssh -L 3011:127.0.0.1:3011 monitoring`.
 
@@ -77,7 +84,9 @@ DEV-ONLY and public.
 
 | Secret | Secret manager name | Lives on | Rotation |
 |---|---|---|---|
-| App env (APP_KEY, DB passwords per role, provider keys, `INTEGRATION_CREDENTIALS_KEY`, `METRICS_TOKEN`, `BACKUP_REPORT_TOKEN`) | `storeplix/<env>/app/*` | app VMs `/opt/storeplix/.env` (0600) | RUNBOOK §4, §13.5, BACKUP-RESTORE §10 |
+| App env (APP_KEY, DB passwords per role, provider keys, `INTEGRATION_CREDENTIALS_KEY`, `METRICS_TOKEN`) | `storeplix/<env>/app/*` | app VMs `/opt/storeplix/.env` (0600) and its copies in `env-history/` (0700) | RUNBOOK §4, §13.5, BACKUP-RESTORE §10 |
+| `BACKUP_REPORT_TOKEN`: one value, read by the API **and** the backup and drill hosts | `storeplix/<env>/backup/report-token` | app VMs `.env`, db-1 `backup.env`, drill VM during a drill | BACKUP-RESTORE §10 |
+| Registry pull token (read only) | `storeplix/<env>/registry/pull` | app VMs, drill VM during a drill | **OPEN** (Q412) |
 | DB superuser `postgres` password | `storeplix/<env>/db/postgres` | db-1 only | — |
 | pgBackRest repository key (rw) + key secret | `storeplix/<env>/backup/repo-rw` | db-1 `/etc/storeplix/backup.env` (0600) | BACKUP-RESTORE §10 |
 | Repository read-only key (drills) | `storeplix/<env>/backup/repo-ro` | drill VM `/etc/storeplix/drill.env`, only during a drill | BACKUP-RESTORE §10 |
@@ -103,3 +112,24 @@ Monthly: the restore drill ([BACKUP-RESTORE.md §5](BACKUP-RESTORE.md#5-monthly-
 | Support lead (comms) | _name_ | phone / chat | every sev1/sev2: merchant wording |
 | Backup-account owners (escrow, Q413) | _two names_ | phone | lost passphrase / backup account access |
 | Cloud provider support | _account id_ | provider console | VM, network or bucket outage |
+
+## 7. Go-live blockers
+
+**None of the following exists in this repository.** They need product-owner decisions first (**Q412**, with Q390, Q409,
+Q410 and Q413). Until they exist, **DEPLOY.md, ROLLBACK.md and the production parts of BACKUP-RESTORE.md (§2, §4, §6, §7)
+cannot be carried out**, and the acceptance run by a person who did not write these pages (PHASE-9B §14.3, criterion 6)
+**has not been done and cannot be passed**. Lab and CI results prove the image, the scripts and the pgBackRest commands;
+they are no substitute for it.
+
+| # | Missing | Blocks | Decision |
+|---|---|---|---|
+| 1 | `compose.prod.yml` (services incl. `migrate`, health checks, external data volumes `PGDATA_VOLUME` / `REDISDATA_VOLUME`, per-process DB credentials) and where its `.env` files come from | every production command | Q412 |
+| 2 | A storefront production image (there is no storefront Dockerfile) | DEPLOY §3–§5, ROLLBACK §2 | Q412 |
+| 3 | A job that builds, tags and publishes release images (API, storefront, postgres-backup), and registry access for the VMs | DEPLOY §3, ROLLBACK §2, the drill's `DRILL_API_IMAGE` | Q412 |
+| 4 | A deploy workflow. **Nothing deploys automatically, staging included**; ADR 0010 describes a plan | — (the manual procedure does not need it) | Q412 |
+| 5 | SPA hosting: publish, switch and switch-back commands for both dashboards | DEPLOY §5, ROLLBACK §2 | Q412 |
+| 6 | The VMs, load balancer, maintenance page, private network, secret manager and registry accounts | all of it | Q412, Q390 |
+| 7 | Bucket provider and backup account, escrow of the passphrase by two named people | BACKUP-RESTORE §2: **nothing is backed up off-host until then** | Q409, Q410, Q413 |
+| 8 | What happens to payments, refunds, parcels, SMS, campaigns and billing that happened after the restore time, and a tool to bring unmatched parcels back | BACKUP-RESTORE §4.6: workers stay off | **product owner (no Q yet)** |
+| 9 | Measured production times (the < 1 h RTO was never measured on a production-sized database), a full backup's duration, and a rehearsal on a new DB host | BACKUP-RESTORE §4, §4.4, §12 | first production drill (Q411) |
+| 10 | Escalation contacts | §6 | Q388 |

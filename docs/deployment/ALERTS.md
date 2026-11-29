@@ -20,7 +20,9 @@ in one PR, never only one.
 
 **Every playbook below has the same shape:** what it means → check (commands, what you should see) → do → escalate.
 Commands assume the default topology (ASSUMPTION Q412, see [README.md §3](README.md#3-topology)): SSH to the VM named,
-then `cd /opt/storeplix`. Locally, drop `-f compose.prod.yml` and run from the repo root.
+then `cd /opt/storeplix`. **Never run them on a development machine**, and never without `-f compose.prod.yml`: the same
+command would then act on your own containers and data. To practise the backup commands, use only the isolated lab
+([BACKUP-RESTORE.md §9](BACKUP-RESTORE.md#9-local-lab-backups-profile)).
 
 | Key | Severity | Component | Threshold | In-app | Prometheus |
 |---|---|---|---|---|---|
@@ -172,8 +174,10 @@ journalctl -u storeplix-backup-differential.service -n 80 --no-pager   # or -ful
 2. No row at all for last night → the timer did not run (VM was off, timer disabled) or the report did not arrive (see
    [`StoreplixBackupReportMissing`](#storeplixbackupreportmissing); `x ls /var/spool/storeplix-backup` shows spooled
    reports).
-3. Common errors: `[039]`/`[041]` repository unreachable or credentials rejected (check the bucket in the backup
-   account and the key); `[082]` WAL not archived in time → [`wal_archive_stale`](#wal_archive_stale); `[050]` lock
+3. Common errors (pgBackRest 2.60): `[049]: unable to connect to …` / `unable to get address for …` repository
+   unreachable (network, DNS, endpoint); `[039]: HTTP request failed with 403 (Forbidden)` the key was rejected, `404 (Not
+   Found)` wrong bucket (check the bucket in the backup account); `[032]: … 'repo1-cipher-pass' must have a value` the
+   passphrase is empty in `backup.env`; `[082]` WAL not archived in time → [`wal_archive_stale`](#wal_archive_stale); `[050]` lock
    held → another pgBackRest process is still running (`ps aux | grep '[p]gbackrest'`); disk full on the DB VM.
 
 **Do**: fix the cause, then take a backup now (a differential is enough unless no full exists):
@@ -203,9 +207,14 @@ df -h /var/lib/docker                             # pg_wal grows while archiving
 ```
 - `mode = off` → someone changed `postgresql.backup.conf` or removed the `include_if_exists` line; restore it and
   restart Postgres in a maintenance window (archive_mode needs a restart).
+- The database restarts whenever a push fails (`docker logs` shows `terminating any other active server processes`) →
+  Postgres is PID 1: someone overrode the image's entrypoint. `x cat /proc/1/comm` must print `tini`; remove the
+  override and restart in a maintenance window.
+- A restored database that has not been accepted yet has `mode = off` **on purpose**
+  ([BACKUP-RESTORE.md §4](BACKUP-RESTORE.md#4-full-pitr-restore-of-production)): do not "fix" it.
 - `last_failed_time` newer than `last_archived_time` → archive-push is failing: the async log shows the error
   (repository credentials, network, bucket, cipher passphrase).
-- No failures but `last_archived_time` old → no WAL switch: is `archive_timeout = 60` set (`x psql -Atc "show
+- No failures but `last_archived_time` old → no WAL switch: is `archive_timeout = 30` set (`x psql -Atc "show
   archive_timeout"`)? Is the database idle and `health:check` not writing (scheduler down → [`scheduler_heartbeat`](#scheduler_heartbeat))?
 
 **Do**: fix the cause; `x pgbackrest --stanza=storeplix check` must print `check command end: completed successfully`.
@@ -242,6 +251,11 @@ docker compose -f /opt/storeplix/compose.prod.yml exec -T -u postgres postgres l
 - `HTTP 404` → `BACKUP_REPORT_TOKEN` is empty on the API, or the URL is not the internal listener `:8001`.
 - `HTTP 401` → the tokens differ between `/etc/storeplix/backup.env` and the API env (rotate: [BACKUP-RESTORE.md §10](BACKUP-RESTORE.md#10-rotating-credentials-and-the-passphrase)).
 - `API unreachable` → firewall: the DB VM must reach each app VM's private IP on `:8001`.
+- `no status snapshot sent: repository status …` → the API is fine, but the **repository** can't be read (or the stanza
+  is missing). The script sends nothing then, because it would claim 0 backups. Go to [`wal_archive_stale`](#wal_archive_stale):
+  archiving is probably failing too.
+- `HTTP 2xx, but not the API's answer` → `BACKUP_REPORT_URL` reaches something else (a proxy, an error page). The report
+  is kept in the spool; fix the URL.
 - Timer not running → `systemctl enable --now storeplix-backup-status.timer`.
 
 **Do**: fix; the next run flushes the spool (oldest first) and the card catches up.

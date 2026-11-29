@@ -960,7 +960,7 @@ this section, runbooks), API (report endpoints, health component, alert rules, a
 media) and [ALERTS.md](ALERTS.md) (`backup_stale`, `wal_archive_stale`, `restore_drill_overdue`,
 `StoreplixBackupReportMissing`).
 
-How it fits together: PostgreSQL 16 on the DB host archives WAL continuously through pgBackRest (`archive_timeout` 60 s,
+How it fits together: PostgreSQL 16 on the DB host archives WAL continuously through pgBackRest (`archive_timeout` 30 s,
 async push) into an encrypted (`aes-256-cbc`) S3-compatible bucket in a separate account; systemd timers take a full
 backup Sunday and a differential Monday–Saturday at 02:00 Asia/Dhaka, run `pgbackrest check` hourly and report a status
 snapshot every 15 minutes. Every run, snapshot and restore drill is POSTed to the API's internal listener (`nginx:8001`,
@@ -973,7 +973,7 @@ restore from the web.
 |---|---|---|
 | PostgreSQL base image | `postgres:16.15-alpine3.24@sha256:aa6cb33c…` (2026-11-06) | `infrastructure/docker/postgres-backup/Dockerfile` (`PG_IMAGE`) |
 | pgBackRest | **2.60.0** (2026-10-18), built from the release tarball, SHA-256 checked | same Dockerfile (`PGBACKREST_VERSION`, `PGBACKREST_SHA256`) |
-| Runtime libraries (lz4, zstd, bz2, libxml2, openssl, curl, jq, bash) | Alpine 3.24 branch, not pinned to exact apk versions (Alpine removes superseded versions from its mirrors) | same Dockerfile |
+| `tini` (PID 1) and runtime libraries (lz4, zstd, bz2, libxml2, openssl, curl, jq, bash) | Alpine 3.24 branch, not pinned to exact apk versions (Alpine removes superseded versions from its mirrors) | same Dockerfile |
 | S3-compatible server (dev/CI only) | SeaweedFS `chrislusf/seaweedfs:4.53@sha256:ccad23e1…` (2026-11-08) | `docker-compose.yml` `backup-s3` |
 
 Why SeaweedFS: MinIO stopped publishing community images in late 2025 and `minio/minio` is no longer listed on Docker
@@ -1022,14 +1022,16 @@ Nginx: `infrastructure/nginx/conf.d/metrics.conf` serves `POST /api/v1/internal/
 (64 KB body cap, private networks only); the public `api.conf` answers 404 for `/api/v1/internal/backups*`.
 
 ### 14.4 Local and CI
-- Local lab: `docker compose --profile backups up -d --build postgres-pitr` — its own Postgres (`127.0.0.1:5433`, volume
-  `pgdata_pitr`) and SeaweedFS (`127.0.0.1:9000`, browser `:9001`); the dev `postgres`/`pgdata` are never touched
-  (BACKUP-RESTORE §9). Demo the screens without pgBackRest: `php artisan backups:fake --scenario=degraded` with
+- Local lab: only in a compose project of its own, with named services (`docker compose -p storeplix-lab --profile
+  backups up -d --build backup-s3 backup-s3-init postgres-pitr`): its own Postgres (`127.0.0.1:5433`) and SeaweedFS
+  (`127.0.0.1:9000`, browser `:9001`). Follow BACKUP-RESTORE §9: scratch storage, explicit drill network, exact cleanup. Demo the screens without pgBackRest: `php artisan backups:fake --scenario=degraded` with
   `BACKUPS_MONITORED=true` (refused in production; `--clear` removes it).
 - CI `backup-restore` (on changes to `infrastructure/backup/**`, the image, the verify command or migrations):
-  shellcheck, `systemd-analyze verify`, compose profile isolation, image build, stanza, full backup (encrypted, reported
+  shellcheck, script tests (redaction, delivery, snapshots), `systemd-analyze verify`, compose profile isolation, image build, stanza, full backup (encrypted, reported
   201, replay 200), marker A → WAL switch → T → marker B → differential, `restore-drill.sh --docker` to T, all verify
-  checks pass, A present / B absent, drill reported, < 15 min, no secret in any log. Part of `ci-ok`.
+  checks pass, A present / B absent, drill reported, < 15 min, no secret in any log or command-line argument, no login to
+  the drill's servers from another container, drill options and teardown, an S3 outage without a Postgres restart. Part
+  of `ci-ok`.
 
 ### 14.5 Rollback
 The backup tooling is additive: stopping the timers (`systemctl disable --now 'storeplix-backup-*.timer'`) stops backups
