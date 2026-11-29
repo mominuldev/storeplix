@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Support\Observability\Metrics;
 
+use App\Domain\Backups\BackupHealth;
 use App\Domain\Observability\Alerts\AlertRules;
 use App\Domain\Observability\Health\ComponentCatalog;
 use App\Domain\Observability\Health\HealthState;
@@ -125,6 +126,36 @@ final class MetricsRenderer
             }
         }
         $this->family($out, 'alert_rule_firing', 'gauge', 'In-app alert rules currently firing, by rule and component.', $firing);
+
+        $this->backupGauges($out);
+    }
+
+    /**
+     * PHASE-9B §6.2 (S377): backup gauges — `kind` ∈ full, differential, archive_check, restore_drill; no tenant, host or
+     * bucket label; a family is empty when its value is unknown.
+     *
+     * @param  list<string>  $out
+     */
+    private function backupGauges(array &$out): void
+    {
+        try {
+            $g = app(BackupHealth::class)->gauges();
+        } catch (Throwable) {
+            $g = ['backups_monitored' => [[[], BackupHealth::monitored() ? 1.0 : 0.0]]];
+        }
+        $help = [
+            'backups_monitored' => '1 when backups are monitored (BACKUPS_MONITORED).',
+            'backup_last_success_timestamp_seconds' => 'Unix time of the newest successful backup run by kind (restore_drill = last passed drill).',
+            'backup_last_run_failed' => '1 when the newest run of a kind failed.',
+            'backup_last_report_timestamp_seconds' => 'Unix time of the newest report from the backup host.',
+            'wal_last_archived_timestamp_seconds' => 'Unix time of the last archived WAL segment.',
+            'wal_archive_failing' => '1 when WAL archiving is failing or off.',
+            'backup_repo_size_bytes' => 'Backup repository size in bytes (newest status snapshot).',
+            'restore_drill_duration_seconds' => 'Total duration of the last passed restore drill.',
+        ];
+        foreach ($help as $family => $text) {
+            $this->family($out, $family, 'gauge', $text, $g[$family] ?? []);
+        }
     }
 
     /**

@@ -1,6 +1,8 @@
 <?php
 
 use App\Domain\Audit\Http\Controllers\AuditLogController;
+use App\Domain\Backups\Http\BackupReportController;
+use App\Domain\Backups\Http\BackupReportToken;
 use App\Domain\Billing\Http\Controllers\BillingChangeController;
 use App\Domain\Billing\Http\Controllers\BillingController;
 use App\Domain\Billing\Http\Controllers\BillingInvoiceController;
@@ -73,6 +75,12 @@ Route::prefix('v1')->group(function (): void {
     // Phase 9a (PHASE-9A §4.2, §4.3): readiness (public) and Prometheus metrics (bearer METRICS_TOKEN; internal listener only).
     Route::get('health/ready', [HealthController::class, 'ready'])->middleware('throttle:health-ready')->name('health.ready');
     Route::get('internal/metrics', MetricsController::class)->middleware('throttle:metrics')->name('internal.metrics');
+    // Phase 9b (PHASE-9B §4): backup host reports (bearer BACKUP_REPORT_TOKEN, empty = 404; internal listener only).
+    Route::middleware(['throttle:backup-report', BackupReportToken::class])->prefix('internal/backups')->group(function (): void {
+        Route::post('runs', [BackupReportController::class, 'runs'])->name('internal.backups.runs');
+        Route::post('drills', [BackupReportController::class, 'drills'])->name('internal.backups.drills');
+        Route::post('status', [BackupReportController::class, 'status'])->name('internal.backups.status');
+    });
     Route::get('plans', [BillingController::class, 'plans'])->name('plans.index');
     Route::get('geo/bd', GeoController::class)->middleware('throttle:geo')->name('geo.bd');
 

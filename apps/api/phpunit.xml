@@ -55,6 +55,11 @@
         <server name="SENTRY_LARAVEL_DSN" value="" force="true"/>
         <env name="METRICS_TOKEN" value="" force="true"/>
         <server name="METRICS_TOKEN" value="" force="true"/>
+        <!-- Phase 9b: backups not monitored and the report endpoints off unless a test turns them on. -->
+        <env name="BACKUPS_MONITORED" value="false" force="true"/>
+        <env name="BACKUP_REPORT_TOKEN" value="" force="true"/>
+        <server name="BACKUPS_MONITORED" value="false" force="true"/>
+        <server name="BACKUP_REPORT_TOKEN" value="" force="true"/>
         <env name="OBSERVABILITY_ONCALL_EMAILS" value="" force="true"/>
         <env name="BROADCAST_CONNECTION" value="null"/>
         <env name="CACHE_STORE" value="array"/>

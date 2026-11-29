@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace App\Domain\Observability\Health;
 
 /**
- * PHASE-9A §5 catalogue (mirror of HEALTH_COMPONENTS / QUEUE_NAMES in @storeplix/types): 8 internal components and 12
- * providers in page order, and 15 queues. `gotenberg` is omitted unless the PDF driver is `gotenberg`.
+ * PHASE-9A §5 catalogue (mirror of HEALTH_COMPONENTS / QUEUE_NAMES in @storeplix/types): 9 internal components and 12
+ * providers in page order, and 15 queues. `gotenberg` is omitted unless the PDF driver is `gotenberg`; `backups`
+ * (Phase 9b, P9B-10) unless BACKUPS_MONITORED is true.
  */
 final class ComponentCatalog
 {
@@ -32,6 +33,7 @@ final class ComponentCatalog
         'redis' => ['platform', 'internal', 'Redis'],
         'gotenberg' => ['platform', 'internal', 'Gotenberg'],
         'object_storage' => ['platform', 'internal', 'Object storage'],
+        'backups' => ['platform', 'internal', 'Backups'],
         'steadfast' => ['couriers', 'provider', 'Steadfast'],
         'pathao' => ['couriers', 'provider', 'Pathao'],
         'redx' => ['couriers', 'provider', 'RedX'],
@@ -51,10 +53,14 @@ final class ComponentCatalog
         'automations', 'domains', 'billing', 'feeds', 'ai',
     ];
 
-    /** Card keys shown now (gotenberg only with the gotenberg PDF driver). @return list<string> */
+    /** Card keys shown now (gotenberg only with the gotenberg PDF driver, backups only when monitored). @return list<string> */
     public static function components(): array
     {
-        return array_values(array_filter(array_keys(self::COMPONENTS), fn (string $k) => $k !== 'gotenberg' || self::gotenbergEnabled()));
+        return array_values(array_filter(array_keys(self::COMPONENTS), fn (string $k) => match ($k) {
+            'gotenberg' => self::gotenbergEnabled(),
+            'backups' => self::backupsMonitored(),
+            default => true,
+        }));
     }
 
     /** @return list<string> */
@@ -119,6 +125,12 @@ final class ComponentCatalog
     public static function gotenbergEnabled(): bool
     {
         return config('documents.driver') === 'gotenberg';
+    }
+
+    /** PHASE-9B P9B-10: the `backups` card is shown only when BACKUPS_MONITORED is true. */
+    public static function backupsMonitored(): bool
+    {
+        return (bool) config('backups.monitored', false);
     }
 
     /** Worst known status (down > degraded > operational); unknown only when nothing is known. @param iterable<string> $statuses */

@@ -41,7 +41,8 @@ final class HealthChecker
 
         $states = [];
         foreach (ComponentCatalog::internal() as $key) {
-            $states[$key] = $scenario !== null ? $this->fake->internalState($scenario, $key) : $this->checks->run($key, $heartbeat);
+            // `backups` always reads its tables (backups:fake writes demo rows of its own, P9B-23).
+            $states[$key] = $scenario !== null && $key !== 'backups' ? $this->fake->internalState($scenario, $key) : $this->checks->run($key, $heartbeat);
         }
         foreach (ComponentCatalog::providers() as $key) {
             try {

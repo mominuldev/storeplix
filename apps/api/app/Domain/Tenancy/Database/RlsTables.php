@@ -106,5 +106,7 @@ final class RlsTables
         // Phase 9a observability (PHASE-9A §11; incidents + updates 2026_12_16_000100, samples 000200: no app-role grant;
         // health_probes 000300: app role SELECT, INSERT, UPDATE for readiness)
         'incidents', 'incident_updates', 'health_samples', 'health_probes',
+        // Phase 9b backups (PHASE-9B §12.3; 2026_12_17_000100–000300: app role SELECT, INSERT only — rows are immutable)
+        'backup_runs', 'restore_drills', 'backup_status_reports',
     ];
 }

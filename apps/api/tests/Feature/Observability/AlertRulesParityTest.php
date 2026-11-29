@@ -9,7 +9,7 @@ use PHPUnit\Framework\Attributes\Group;
 use Tests\TestCase;
 
 /**
- * PHASE-9A P9A-15, §6.3, §14.1 rules parity: the thresholds, windows and severities in config/observability.php equal
+ * PHASE-9A P9A-15, §6.3, §14.1 rules parity (+ PHASE-9B §6.3 backup group): the thresholds, windows and severities in config/observability.php equal
  * the numbers in infrastructure/observability/prometheus/rules/storeplix.rules.yml (one alert per in-app rule,
  * labelled `rule: <key>`). Reads the YAML as text (no YAML dependency in the API).
  */
@@ -78,5 +78,28 @@ class AlertRulesParityTest extends TestCase
         // the provider-down mirror reads the gauge this API renders
         $this->assertStringContainsString('storeplix_component_status{kind="provider"', $a['provider_down']['expr']);
         $this->assertStringContainsString('storeplix_scheduler_heartbeat_timestamp_seconds', $a['scheduler_heartbeat']['expr']);
+    }
+
+    /** PHASE-9B §6.3: the backup group — hours / minutes / days → seconds (written either as `26*3600` or `93600`). */
+    public function test_backup_thresholds_match(): void
+    {
+        $a = $this->alerts();
+        $c = fn (string $k) => (int) AlertRules::config($k)['threshold'];
+        $seconds = function (string $expr, int $n, int $unit, string $key): void {
+            $compact = (string) preg_replace('/\s+/', '', $expr);
+            $this->assertTrue(str_contains($compact, '>'.$n.'*'.$unit) || str_contains($compact, '>'.($n * $unit)),
+                "{$key}: expected > {$n}*{$unit} (or ".($n * $unit).') in: '.$expr);
+        };
+        foreach (AlertRules::BACKUP_KEYS as $key) {
+            $this->assertArrayHasKey($key, $a, "Prometheus twin for {$key}");
+            $this->assertStringContainsString('storeplix_backups_monitored', $a[$key]['expr'], $key.' is gated on monitoring');
+        }
+        $seconds($a['backup_stale']['expr'], $c('backup_stale'), 3600, 'backup_stale');
+        $this->assertStringContainsString('storeplix_backup_last_success_timestamp_seconds', $a['backup_stale']['expr']);
+        $seconds($a['wal_archive_stale']['expr'], $c('wal_archive_stale'), 60, 'wal_archive_stale');
+        $this->assertStringContainsString('storeplix_wal_last_archived_timestamp_seconds', $a['wal_archive_stale']['expr']);
+        $this->assertStringContainsString('storeplix_wal_archive_failing', $a['wal_archive_stale']['expr']);
+        $seconds($a['restore_drill_overdue']['expr'], $c('restore_drill_overdue'), 86400, 'restore_drill_overdue');
+        $this->assertStringContainsString('kind="restore_drill"', $a['restore_drill_overdue']['expr']);
     }
 }

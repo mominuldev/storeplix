@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Observability\Health\Checks;
 
+use App\Domain\Backups\BackupHealth;
 use App\Domain\Observability\Health\ProviderStatus;
 use App\Domain\Observability\Health\Windows;
 use App\Domain\Observability\Readiness\Readiness;
@@ -42,6 +43,8 @@ class InternalChecks
                 'redis' => $this->redisCheck(),
                 'gotenberg' => $this->gotenberg(),
                 'object_storage' => $this->storage(),
+                // PHASE-9B §5 (P9B-9, P9B-11): reported runs / drills / snapshots + the live WAL archiver read.
+                'backups' => app(BackupHealth::class)->state(),
                 default => self::state('unknown', 'Not checked'),
             };
         } catch (Throwable) {

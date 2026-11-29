@@ -212,6 +212,20 @@ final class IncidentService
         return $row;
     }
 
+    /**
+     * PHASE-9B §8.4: a System note (no author) from a console tool — e.g. `backups:record-tenant-recovery`. Allowed on a
+     * resolved incident like any note; the caller writes its own audit row.
+     */
+    public function systemNote(Incident $incident, string $body): Incident
+    {
+        return ObservabilityDb::transaction(function () use ($incident, $body): Incident {
+            $row = $this->lock($incident->id);
+            $this->entry($row, IncidentUpdate::NOTE, $row->status, Str::limit($body, 5000, ''), null, CarbonImmutable::now());
+
+            return $row;
+        });
+    }
+
     public function resolve(Incident $incident, int $revision, CarbonImmutable $impactEndedAt, string $cause, string $summary, User $staff): Incident
     {
         $row = ObservabilityDb::transaction(function () use ($incident, $revision, $impactEndedAt, $cause, $summary, $staff): Incident {

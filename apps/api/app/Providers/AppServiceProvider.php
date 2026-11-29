@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use App\Domain\Ai\AiServiceProvider;
 use App\Domain\Automations\AutomationsServiceProvider;
+use App\Domain\Backups\BackupsServiceProvider;
 use App\Domain\Developer\External\ExternalGate;
 use App\Domain\Developer\External\Http\Middleware\AuthenticateApiKey;
 use App\Domain\Expenses\ExpensesServiceProvider;
@@ -47,6 +48,7 @@ class AppServiceProvider extends ServiceProvider
         $this->app->register(IntegrationsServiceProvider::class); // Phase 8.9d integrations: commands, limiters, fake boot check
         $this->app->register(AiServiceProvider::class); // Phase 8.9d part B AI tools: photo driver, ai-generate limiter, ai:prune
         $this->app->register(ObservabilityServiceProvider::class); // Phase 9a: metrics store, provider recording, job logs, limiters, health commands
+        $this->app->register(BackupsServiceProvider::class); // Phase 9b: backup-report limiter, backups:* commands, boot refusals
     }
 
     public function boot(): void

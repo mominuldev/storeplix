@@ -106,6 +106,7 @@ return [
         'redis' => 'Cache, queues & sessions',
         'gotenberg' => 'PDF rendering',
         'object_storage' => 'S3-compatible media storage',
+        'backups' => 'Base backups · WAL · PITR', // Phase 9b (P9B-10)
         'steadfast' => 'Steadfast courier API',
         'pathao' => 'Pathao courier API',
         'redx' => 'RedX courier API',
@@ -183,6 +184,22 @@ return [
         'provider_down' => [
             'name' => 'Provider health', 'severity' => 'sev2',
             'condition' => 'Provider down (3 failed windows)',
+        ],
+        // Phase 9b (PHASE-9B §6.1, P9B-12), component `backups`; `no_data` while backups are not monitored / reported.
+        'backup_stale' => [
+            'name' => 'Base backup age', 'severity' => 'sev2',
+            'threshold' => (int) $num('OBSERVABILITY_ALERT_BACKUP_MAX_AGE_HOURS', 26), // hours
+            'condition' => 'No successful base backup for 26 h',
+        ],
+        'wal_archive_stale' => [
+            'name' => 'WAL archiving', 'severity' => 'sev2',
+            'threshold' => (int) $num('OBSERVABILITY_ALERT_WAL_MAX_LAG_MINUTES', 10), // minutes
+            'condition' => 'WAL not archived for 10 min or archiving failing',
+        ],
+        'restore_drill_overdue' => [
+            'name' => 'Restore drill', 'severity' => 'sev3',
+            'threshold' => (int) $num('OBSERVABILITY_ALERT_DRILL_MAX_AGE_DAYS', 35), // days
+            'condition' => 'No passed restore drill for 35 days',
         ],
     ],
 

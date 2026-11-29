@@ -145,7 +145,7 @@ final class HealthReporter
                     continue;
                 }
                 $s = $states[$key] ?? ['status' => 'unknown', 'reason' => 'No checks yet', 'metrics' => []];
-                $components[] = [
+                $card = [
                     'key' => $key,
                     'name' => ComponentCatalog::name($key),
                     'group' => $group,
@@ -160,6 +160,10 @@ final class HealthReporter
                     'open_incident_id' => $openFor($key),
                     'merchants_connected' => ComponentCatalog::isProvider($key) ? ($merchants[$key] ?? null) : null,
                 ];
+                if ($key === 'backups') {
+                    $card['backup'] = CardMetrics::backupExtras($s); // PHASE-9B §5: PITR window in place of uptime
+                }
+                $components[] = $card;
             }
             $groups[] = ['key' => $group, 'name' => $name, 'components' => $components];
         }

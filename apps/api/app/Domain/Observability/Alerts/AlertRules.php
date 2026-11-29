@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Observability\Alerts;
 
+use App\Domain\Backups\BackupHealth;
 use App\Domain\Observability\Health\ComponentCatalog;
 use App\Domain\Observability\Health\HealthState;
 use App\Domain\Observability\Health\Windows;
@@ -12,13 +13,24 @@ use Illuminate\Support\Facades\Http;
 use Throwable;
 
 /**
- * PHASE-9A §6.1 (P9A-23): the seven rules computed from the API's own data. Each returns `ok`, `firing` (with the
+ * PHASE-9A §6.1 (P9A-23): the seven rules computed from the API's own data, plus PHASE-9B §6.1's three backup rules
+ * (component `backups`). Each returns `ok`, `firing` (with the
  * firing components and a measured-value sentence) or `no_data` (input unavailable — e.g. `db_cpu` without
  * OBSERVABILITY_PROMETHEUS_URL). Thresholds from config('observability.alerts').
  */
 class AlertRules
 {
-    public const KEYS = ['api_5xx_rate', 'api_p95_latency', 'queue_wait', 'db_cpu', 'redis_memory', 'scheduler_heartbeat', 'provider_down'];
+    public const KEYS = [
+        'api_5xx_rate', 'api_p95_latency', 'queue_wait', 'db_cpu', 'redis_memory', 'scheduler_heartbeat', 'provider_down',
+        // Phase 9b (PHASE-9B §6.1): ALERT_RULE_KEYS order
+        'backup_stale', 'wal_archive_stale', 'restore_drill_overdue',
+    ];
+
+    /** Phase 9b: BACKUP_ALERT_RULE_KEYS (component `backups`). */
+    public const BACKUP_KEYS = ['backup_stale', 'wal_archive_stale', 'restore_drill_overdue'];
+
+    /** @var array<string, mixed>|null BackupHealth::facts() memo for one compute() */
+    private ?array $backupFacts = null;
 
     public function __construct(private readonly Windows $windows, private readonly HealthState $state) {}
 
@@ -26,6 +38,7 @@ class AlertRules
     public function compute(?CarbonImmutable $now = null): array
     {
         $now ??= CarbonImmutable::now();
+        $this->backupFacts = null;
         $out = [];
         foreach (self::KEYS as $key) {
             try {
@@ -147,6 +160,71 @@ class AlertRules
         }
 
         return self::result($firing);
+    }
+
+    /**
+     * PHASE-9B P9B-12 inputs: null (→ no_data) while backups are not monitored or nothing was ever reported.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function backups(CarbonImmutable $now): ?array
+    {
+        if (! BackupHealth::monitored()) {
+            return null;
+        }
+        $this->backupFacts ??= app(BackupHealth::class)->facts($now);
+
+        return $this->backupFacts['configured'] ? $this->backupFacts : null;
+    }
+
+    private function backupStale(CarbonImmutable $now): array
+    {
+        $f = $this->backups($now);
+        if ($f === null || $f['mode'] !== 'pgbackrest') {
+            return ['state' => 'no_data', 'components' => []];
+        }
+        $hours = (int) (self::config('backup_stale')['threshold'] ?? 26);
+        $base = $f['last_success_base'];
+        if ($base === null) {
+            return self::result(['backups' => 'No successful base backup (threshold '.$hours.' h)']);
+        }
+        $age = $now->getTimestamp() - $base->finished_at->getTimestamp();
+
+        return self::result($age > $hours * 3600 ? ['backups' => 'Last successful base backup '.intdiv($age, 3600).' h ago (threshold '.$hours.' h)'] : []);
+    }
+
+    private function walArchiveStale(CarbonImmutable $now): array
+    {
+        $f = $this->backups($now);
+        if ($f === null || $f['mode'] !== 'pgbackrest' || $f['wal']['state'] === 'unknown') {
+            return ['state' => 'no_data', 'components' => []];
+        }
+        $wal = $f['wal'];
+        $minutes = (int) (self::config('wal_archive_stale')['threshold'] ?? 10);
+        $lag = $wal['lag_seconds'];
+
+        return self::result(match (true) {
+            $wal['state'] === 'failing' => ['backups' => 'WAL archiving failing'.($wal['failures_24h'] ? ' ('.$wal['failures_24h'].' failures in 24 h)' : '')],
+            $wal['state'] === 'off' => ['backups' => 'WAL archiving off'],
+            $lag !== null && $lag > $minutes * 60 => ['backups' => 'WAL last archived '.self::minutes($lag).' ago (threshold '.$minutes.' min)'],
+            default => [],
+        });
+    }
+
+    private function restoreDrillOverdue(CarbonImmutable $now): array
+    {
+        $f = $this->backups($now);
+        if ($f === null) {
+            return ['state' => 'no_data', 'components' => []];
+        }
+        $days = (int) (self::config('restore_drill_overdue')['threshold'] ?? 35);
+        $passed = $f['last_passed_drill'];
+        if ($passed === null) {
+            return self::result(['backups' => 'No passed restore drill (threshold '.$days.' days)']);
+        }
+        $age = BackupHealth::drillAgeDays($passed, $now);
+
+        return self::result($age > $days ? ['backups' => 'Last passed restore drill '.$age.' days ago (threshold '.$days.' days)'] : []);
     }
 
     private static function num(float $v): string

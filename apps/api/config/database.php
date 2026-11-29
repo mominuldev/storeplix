@@ -138,6 +138,22 @@ return [
             'sslmode' => env('DB_SSLMODE', 'prefer'),
         ],
 
+        // Phase 9b (PHASE-9B §8.2, §8.4): a restored scratch copy for `backups:verify-restore` and
+        // `backups:export-tenant-rows` only — never used by the app otherwise. Empty unless a drill sets DB_RESTORE_*.
+        'pgsql_restore' => [
+            'driver' => 'pgsql',
+            'host' => env('DB_RESTORE_HOST', ''),
+            'port' => env('DB_RESTORE_PORT', '5432'),
+            'database' => env('DB_RESTORE_DATABASE', ''),
+            'username' => env('DB_RESTORE_USERNAME', ''),
+            'password' => env('DB_RESTORE_PASSWORD', ''),
+            'charset' => 'utf8',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'search_path' => 'public',
+            'sslmode' => env('DB_RESTORE_SSLMODE', 'prefer'),
+        ],
+
         'sqlsrv' => [
             'driver' => 'sqlsrv',
             'url' => env('DB_URL'),

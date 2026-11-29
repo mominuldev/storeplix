@@ -120,3 +120,8 @@ Schedule::command('health:check')->everyMinute()->withoutOverlapping(2)->onOneSe
 Schedule::command('alerts:evaluate')->everyMinute()->withoutOverlapping(2)->onOneServer();
 Schedule::command('health:rollup')->everyFiveMinutes()->withoutOverlapping()->onOneServer();
 Schedule::command('health:prune')->dailyAt('03:55')->timezone('UTC')->withoutOverlapping()->onOneServer();
+
+// Phase 9b backups (PHASE-9B §8.3): prune old archive-check runs (90 d) and status snapshots (7 d). Backups, drills and
+// reports run on the backup host (systemd timers), never here; `backups:fake`, `verify-restore`, `export-tenant-rows`
+// and `record-tenant-recovery` are manual.
+Schedule::command('backups:prune')->dailyAt('04:05')->timezone('UTC')->withoutOverlapping()->onOneServer();

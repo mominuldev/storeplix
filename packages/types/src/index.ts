@@ -6283,7 +6283,7 @@ export interface BackupWalStatus {
   /** now − last_archived_at. */
   lag_seconds: number | null;
   failures_24h: number | null;
-  /** "Failed to push 00000001000000A2000000F3" style, redacted; null = none in 24 h. */
+  /** "Failed to archive 00000001000000A2000000F3" style, redacted; null = none in 24 h. */
   last_failure_message: string | null;
 }
 export interface BackupRepository {
@@ -6318,7 +6318,7 @@ export interface BackupSummary {
   wal: BackupWalStatus;
   repository: BackupRepository;
   last_drill: BackupLastDrill | null;
-  /** Days past the overdue threshold measured from the drill interval: null when not overdue. */
+  /** Days since the last passed drill, only when over the overdue threshold (35 days); null when not overdue. */
   drill_overdue_days: number | null;
   next_drill_due_at: string | null;
   /** Newest report of any kind from the backup host. */

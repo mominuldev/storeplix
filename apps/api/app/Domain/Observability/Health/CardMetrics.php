@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Observability\Health;
 
+use App\Domain\Backups\BackupHealth;
 use Carbon\CarbonImmutable;
 
 /**
@@ -57,11 +58,49 @@ final class CardMetrics
                 self::row('latency_ms', 'Latency', self::int($m['latency_ms'] ?? null), 'ms', self::tone(self::int($m['latency_ms'] ?? null), (float) ($c['degraded_ms'] ?? 50), null)),
                 self::row('memory', 'Memory', self::pct($m['memory_ratio'] ?? null), 'percent', self::tone(self::pct($m['memory_ratio'] ?? null), (float) ($c['degraded_memory_ratio'] ?? 0.85) * 100, null)),
             ],
+            // PHASE-9B §5 (Figma 2157:12177).
+            'backups' => self::backups($state),
             default => [
                 self::row('response_ms', 'Response', self::int($m['response_ms'] ?? null), 'ms', $state['status'] === 'down' ? 'danger' : self::tone(self::int($m['response_ms'] ?? null), (float) ($c['degraded_ms'] ?? 1500), null)),
                 self::row('last_check', 'Last check', $checkedAgo, 'seconds_ago', 'default'),
             ],
         };
+    }
+
+    /**
+     * Last base backup (warning > 26 h, danger when the component is down), WAL archive lag (warning > 10 min), last
+     * restore drill (warning > 35 days or failed).
+     *
+     * @param  array{status: string, reason: string|null, metrics: array<string, mixed>}  $state
+     * @return list<array{key: string, label: string, value: int|float|null, unit: string, tone: string}>
+     */
+    private static function backups(array $state): array
+    {
+        $m = $state['metrics'];
+        $base = self::int($m['base_backup_age_seconds'] ?? null);
+        $lag = self::int($m['wal_lag_seconds'] ?? null);
+        $drill = self::int($m['last_drill_age_seconds'] ?? null);
+        $baseMax = BackupHealth::maxAgeHours() * 3600;
+        $baseTone = $base !== null && $base > $baseMax ? ($state['status'] === 'down' ? 'danger' : 'warning') : 'default';
+        $drillTone = ($m['last_drill_result'] ?? null) === 'failed' || ($drill !== null && $drill > BackupHealth::drillOverdueDays() * 86400) ? 'warning' : 'default';
+
+        return [
+            self::row('base_backup_age', 'Last base backup', $base, 'seconds_ago', $baseTone),
+            self::row('wal_lag', 'WAL archive lag', $lag, 'seconds_ago', self::tone($lag, (float) BackupHealth::walMaxLagMinutes() * 60, null)),
+            self::row('last_drill', 'Last restore drill', $drill, 'seconds_ago', $drillTone),
+        ];
+    }
+
+    /** PHASE-9B §5: `HealthComponent.backup` (BackupCardExtras) from the component state. @return array{recovery_window_days: float|null, last_drill_result: string|null} */
+    public static function backupExtras(array $state): array
+    {
+        $m = $state['metrics'] ?? [];
+        $result = $m['last_drill_result'] ?? null;
+
+        return [
+            'recovery_window_days' => is_numeric($m['recovery_window_days'] ?? null) ? round((float) $m['recovery_window_days'], 1) : null,
+            'last_drill_result' => in_array($result, ['passed', 'failed'], true) ? $result : null,
+        ];
     }
 
     private static function row(string $key, string $label, int|float|null $value, string $unit, string $tone): array

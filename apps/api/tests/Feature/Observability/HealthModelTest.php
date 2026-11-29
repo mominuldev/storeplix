@@ -246,7 +246,7 @@ class HealthModelTest extends TestCase
                 ->assertJsonPath('data.range', $range)
                 ->assertJsonCount(4, 'data.groups')
                 ->assertJsonCount(15, 'data.queues.queues')
-                ->assertJsonCount(7, 'data.alert_rules')
+                ->assertJsonCount(10, 'data.alert_rules') // 7 (9a) + 3 backup rules (9b, no_data while not monitored)
                 ->assertJsonPath('data.groups.0.key', 'platform')
                 ->assertJsonPath('data.groups.1.components.1.key', 'pathao')
                 ->assertJsonCount(24, 'data.groups.0.components.0.sparkline')

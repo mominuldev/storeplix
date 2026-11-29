@@ -29193,7 +29193,7 @@ components:
     backupReportToken:
       type: http
       scheme: bearer
-      description: 'Phase 9b: BACKUP_REPORT_TOKEN for POST /internal/backups/runs only (backup host reporter); ≥ 32 chars
+      description: 'Phase 9b: BACKUP_REPORT_TOKEN for POST /internal/backups/runs, /drills and /status (backup host reporter and drill script); ≥ 32 chars
         in production; never a user credential.'
     sessionCookie:
       type: apiKey

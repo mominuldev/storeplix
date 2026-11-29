@@ -36,6 +36,9 @@ class RlsBypassArchTest extends TestCase
         // PHASE-9A §11: incidents, incident updates and health samples are platform tables with no app-role grant (read
         // and written on the platform connection, ObservabilityDb); merchants_connected counts across tenants (P9A-29).
         '#^app/Domain/Observability/#',
+        // PHASE-9B §7 / §12.3: backup runs, restore drills and status snapshots are platform tables (BackupsDb); the tenant
+        // recovery tools read one tenant's rows from a restored copy (`// cross-tenant: tenant recovery`).
+        '#^app/Domain/Backups/#',
     ];
 
     public function test_without_tenancy_and_the_admin_connection_are_used_only_in_allowlisted_places(): void
