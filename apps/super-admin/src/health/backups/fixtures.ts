@@ -26,7 +26,7 @@ export function backupPolicy(overrides: Partial<BackupPolicy> = {}): BackupPolic
     schedule: {
       full: 'Sunday 02:00',
       differential: 'Daily 02:00 except Sunday',
-      wal_archive_timeout_seconds: 60,
+      wal_archive_timeout_seconds: 30,
     },
     timezone: 'Asia/Dhaka',
     retention_days: 14,

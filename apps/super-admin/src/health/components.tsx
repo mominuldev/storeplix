@@ -222,7 +222,7 @@ export function StatCard({
       {hint && (
         <span
           className={cn(
-            'truncate text-caption',
+            'text-caption break-words',
             hintTone === 'muted' ? 'text-text-muted' : hintTone === 'warning' ? 'text-warning' : hintTone === 'danger' ? 'text-danger' : 'text-success',
           )}
         >

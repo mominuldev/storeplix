@@ -1,11 +1,18 @@
 import type { BackupOverview, HealthComponent, HealthOverview } from '@storeplix/types';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../../App';
 import { adminSession, jsonResponse, mockApi, on, renderApp } from '../../test/utils';
 import { healthOverview, healthSummary } from '../fixtures';
 import { backupOverview, backupRun, backupsComponent, drill, drillSummary, drillsMeta, drillsPage, runsMeta, runsPage } from './fixtures';
+
+// The fixtures derive every time from the moment they are imported, and the runs table prints "Today" / "Yesterday" in
+// Asia/Dhaka. Freeze only Date (timers stay real) at 12:00 Dhaka, before the imports run (P9B-QA-S1).
+vi.hoisted(() => vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-29T06:00:00Z') }));
+afterAll(() => {
+  vi.useRealTimers();
+});
 
 const summaryOk = on('GET', '/admin/health/summary', () => jsonResponse(200, { data: healthSummary() }));
 
@@ -112,7 +119,7 @@ describe('Backups page (2158:11503)', () => {
     for (const text of [
       'Weekly · Sunday 02:00',
       'Daily 02:00 except Sunday',
-      'Continuous · archive_timeout 60 s',
+      'Continuous · archive_timeout 30 s',
       'Asia/Dhaka',
       '14 days',
       'On · repository key',
@@ -282,9 +289,15 @@ describe('Backup runs table (2158:11571)', () => {
     await within(table).findByText('20261129-020001F');
     expect(within(table).getByText('Archive check')).toBeInTheDocument();
     expect(within(table).getByText('WAL archive reachable and current')).toBeInTheDocument();
-    expect(within(table).getByText(/^Today /)).toBeInTheDocument();
+    // Archive check, then the full backup and the expiry (same fixture start); the run of 2 days ago is not "Today".
+    expect(
+      within(table)
+        .getAllByText(/^Today /)
+        .map((e) => e.textContent),
+    ).toEqual(['Today 11:50', 'Today 03:26', 'Today 03:26']);
     expect(within(table).getByText('−17.9 GB')).toBeInTheDocument();
-    expect(within(table).getByText('S3 upload timed out after 3 retries')).toBeInTheDocument();
+    // Failed runs show the whole error (P9B-QA-E3).
+    expect(within(table).getByText('S3 upload timed out after 3 retries')).not.toHaveClass('truncate');
     expect(within(table).getAllByText('Failed')).toHaveLength(1);
     expect(screen.getByText('Showing 4 of 4 · newest first · times in Asia/Dhaka')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Load more/ })).toBeNull();

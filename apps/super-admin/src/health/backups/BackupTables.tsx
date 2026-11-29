@@ -118,7 +118,7 @@ export function BackupRunsSection({
           <Badge size="sm" tone={runStatusTone[r.status]}>
             {RUN_STATUS_LABELS[r.status]}
           </Badge>
-          {r.status === 'failed' && r.error && <span className="truncate text-caption text-text-muted">{r.error}</span>}
+          {r.status === 'failed' && r.error && <span className="min-w-0 text-caption break-words whitespace-normal text-text-muted">{r.error}</span>}
         </span>
       ),
     },
