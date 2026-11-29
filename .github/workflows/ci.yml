@@ -70,6 +70,7 @@ jobs:
               - 'infrastructure/docker/postgres-backup/**'
               - 'infrastructure/docker/postgres/**'
               - 'apps/api/app/Domain/Backups/**'
+              - 'apps/api/app/Domain/Tenancy/Database/**'
               - 'apps/api/database/**'
               - 'apps/api/config/backups.php'
               - 'apps/api/config/database.php'
@@ -481,6 +482,18 @@ jobs:
           done
           exit $rc
 
+      # Phase 9b (PHASE-9B-CONTRACT §14.1, S364–S377): the `backups` group (report endpoints, health rules, admin reads,
+      # fake / prune / export / record commands, verify refusals) must exist and pass on sqlite. RestoreVerifierTest and
+      # the live WAL read need Postgres and skip here; they run in api-postgres / api-rls.
+      - name: phase 9b group (backups)
+        run: |
+          mkdir -p build
+          php artisan test --group=backups --exclude-group perf --exclude-group race --log-junit build/backups.xml; status=$?
+          ran=$(grep -o 'tests="[0-9]*"' build/backups.xml | head -1 | grep -o '[0-9]*' || echo 0)
+          echo "backups tests executed: ${ran}"
+          [ "${ran:-0}" -ge 1 ] || { echo "::error::no tests in group 'backups'"; exit 1; }
+          exit $status
+
   api-postgres:
     name: api (migrations + tenancy on postgres)
     needs: changes
@@ -810,6 +823,36 @@ jobs:
           DB_DATABASE: storeplix_test
           CACHE_STORE: array
 
+      # Phase 9b (§12, §14.1): backup_runs / restore_drills / backup_status_reports, the drill number sequence, the live
+      # pg_stat_archiver read and the catalog checks of backups:verify-restore exist only on Postgres. This job connects
+      # as the superuser with RLS off, so the tests that need forced RLS skip here; api-rls runs them strictly.
+      - name: phase 9b backups (postgres)
+        run: |
+          mkdir -p build
+          php artisan test --group=backups --exclude-group perf --exclude-group race --log-junit build/backups-pg.xml; status=$?
+          ran=$(grep -o 'tests="[0-9]*"' build/backups-pg.xml | head -1 | grep -o '[0-9]*' || echo 0)
+          echo "backups tests executed (postgres): ${ran}"
+          [ "${ran:-0}" -ge 1 ] || { echo "::error::no tests in group 'backups' on Postgres"; exit 1; }
+          exit $status
+        env:
+          DB_CONNECTION: pgsql
+          DB_DATABASE: storeplix_test
+          CACHE_STORE: array
+      # The verify checks that need a superuser (forcing each restore problem) run only here, and must not skip.
+      - name: phase 9b backups-superuser (postgres, must not skip)
+        run: |
+          mkdir -p build
+          php artisan test --group=backups-superuser --exclude-group perf --exclude-group race --log-junit build/backups-superuser-pg.xml; status=$?
+          ran=$(grep -o 'tests="[0-9]*"' build/backups-superuser-pg.xml | head -1 | grep -o '[0-9]*' || echo 0)
+          skipped=$(grep -o 'skipped="[0-9]*"' build/backups-superuser-pg.xml | head -1 | grep -o '[0-9]*' || echo 0)
+          echo "backups-superuser: tests=${ran} skipped=${skipped}"
+          [ "${ran:-0}" -ge 1 ] && [ "${skipped:-0}" = 0 ] || { echo "::error::backups-superuser did not run fully on Postgres"; exit 1; }
+          exit $status
+        env:
+          DB_CONNECTION: pgsql
+          DB_DATABASE: storeplix_test
+          CACHE_STORE: array
+
   # Phase 4 (PHASE-4-CONTRACT §5.4, §12, §15.4): perf group on the Postgres service. Fails the build when
   # the 5 000-row product import (validate + run) takes > 120 s, or the parallel stock-adjustment test
   # (50 × -1 on 50 → 0, 50 ledger rows) fails. Also fails when the group is empty.
@@ -926,6 +969,8 @@ jobs:
             test_plan_limit_race \
             test_concurrent_edit_and_checkout_on_the_last_unit_do_not_oversell \
             test_two_evaluators_at_once_open_one_incident \
+            test_concurrent_replays_store_one_row \
+            test_concurrent_drills_with_different_run_ids_get_distinct_numbers \
             test_concurrent_ipn_and_return_apply_the_payment_once \
             test_concurrent_bookings_create_one_shipment \
             test_concurrent_receipts_never_exceed_ordered \
@@ -1127,6 +1172,26 @@ jobs:
             listed=$(grep -cw -- "${t}" "$GITHUB_WORKSPACE/.github/workflows/ci.yml" || true)
             echo "${t}: listed ${listed}x"
             [ "${listed:-0}" -ge 2 ] || { echo "::error::phase 9a race test ${t} is not in both race lists (api-perf, api-rls)"; fail=1; }
+          done
+          exit $fail
+      # Phase 9b (S367): the `backups` ∩ `race` tests (the same run and drill reported concurrently store one row each) run
+      # in the race lists. This guard DISCOVERS them like the ones above, so a new one can't silently not run.
+      - name: phase 9b race list complete (discovered)
+        run: |
+          names=$(grep -rlE "Group\('backups'\)" tests --include='*.php' | xargs -r awk '
+            FNR == 1 { pend = 0; classrace = 0 }
+            /^[[:space:]]*#\[Group\(.race.\)\]/ { pend = 1; next }
+            /^[[:space:]]*(#\[|\/\*\*|\*)/ { next }
+            /^[[:space:]]*((final|abstract|readonly)[[:space:]]+)*class[[:space:]]/ { classrace = pend; pend = 0; next }
+            /function[[:space:]]+test_/ { if (pend || classrace) { match($0, /test_[A-Za-z0-9_]+/); print substr($0, RSTART, RLENGTH) } pend = 0; next }
+            /^[[:space:]]*$/ { next }
+            { pend = 0 }' | sort -u)
+          [ -n "$names" ] || { echo "::error::no race tests in group 'backups' (S367 needs a concurrent replay race on Postgres)"; exit 1; }
+          fail=0
+          for t in $names; do
+            listed=$(grep -cw -- "${t}" "$GITHUB_WORKSPACE/.github/workflows/ci.yml" || true)
+            echo "${t}: listed ${listed}x"
+            [ "${listed:-0}" -ge 2 ] || { echo "::error::phase 9b race test ${t} is not in both race lists (api-perf, api-rls)"; fail=1; }
           done
           exit $fail
       # Phase 5a perf budget (§12): checkout p95 < 300 ms, 10-line cart, 50 sequential runs. Runs the
@@ -1334,6 +1399,8 @@ jobs:
             test_plan_limit_race \
             test_concurrent_edit_and_checkout_on_the_last_unit_do_not_oversell \
             test_two_evaluators_at_once_open_one_incident \
+            test_concurrent_replays_store_one_row \
+            test_concurrent_drills_with_different_run_ids_get_distinct_numbers \
             test_concurrent_ipn_and_return_apply_the_payment_once \
             test_concurrent_bookings_create_one_shipment \
             test_concurrent_receipts_never_exceed_ordered \
@@ -1519,6 +1586,13 @@ jobs:
       - name: phase 9a incidents (RLS on)
         if: matrix.part == 'phases'
         run: '"$RUNNER_TEMP/run-group.sh" incidents lenient --group=incidents --exclude-group perf --exclude-group race'
+      # Phase 9b (§12, S371): the three backup tables are RlsTables::PLATFORM (app role SELECT + INSERT only); reports are
+      # written as storeplix_app, verify-restore runs as the owner. Everything the `backups` group needs exists in this
+      # job, so a skipped test fails it. Tests that need a superuser or extra servers have groups of their own
+      # (`backups-superuser`, `backups-servers`), so they don't skip here.
+      - name: phase 9b backups (RLS on, must not skip)
+        if: matrix.part == 'phases'
+        run: '"$RUNNER_TEMP/run-group.sh" backups strict --group=backups --exclude-group perf --exclude-group race'
       # §2.8 / §20.1: checkout p95 < 300 ms with RLS on (CheckoutPerfTest, group checkout-perf).
       - name: checkout p95 budget (RLS on)
         if: matrix.part == 'core'
@@ -1803,6 +1877,31 @@ jobs:
           expect 404 -X POST http://127.0.0.1:18001/api/v1/internal/backups/other
           head -c 70000 /dev/zero | tr '\0' 'a' > "$RUNNER_TEMP/big.json"
           expect 413 -X POST --data-binary @"$RUNNER_TEMP/big.json" http://127.0.0.1:18001/api/v1/internal/backups/runs
+          # What php-fpm really receives: on every :8001 route a client's X-Forwarded-For is gone and REMOTE_ADDR is the
+          # real peer, so a client can't pick the address its rate limit is counted on. tests/fcgi-echo.js stands in for
+          # the api container (FastCGI on :9000, answers with its parameters); the requests come from that container, so
+          # the real peer address is known exactly.
+          docker run -d --name fcgi-ci --network obs-ci --network-alias api \
+            -v "$PWD/infrastructure/nginx/tests/fcgi-echo.js:/echo.js:ro" node:24-alpine node /echo.js
+          peer=$(docker inspect -f '{{(index .NetworkSettings.Networks "obs-ci").IPAddress}}' fcgi-ci)
+          for i in $(seq 1 30); do
+            [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18001/api/v1/internal/metrics)" = 200 ] && break
+            sleep 1
+          done
+          echoes() {
+            got=$(docker exec fcgi-ci wget -q -O - --header 'X-Forwarded-For: 203.0.113.9' \
+              --header 'X-Forwarded-Host: evil.example' "$@")
+            if echo "$got" | jq -e --arg peer "$peer" \
+              '(.HTTP_X_FORWARDED_FOR // "") == "" and (.HTTP_X_FORWARDED_HOST // "") == "" and .REMOTE_ADDR == $peer' >/dev/null; then
+              echo "client X-Forwarded-For cleared, REMOTE_ADDR=${peer}: $*"
+            else
+              echo "::error::$* passed on: $(echo "$got" | jq -c '{HTTP_X_FORWARDED_FOR, HTTP_X_FORWARDED_HOST, REMOTE_ADDR}')"; fail=1
+            fi
+          }
+          echoes http://nginx-ci:8001/api/v1/internal/metrics
+          for p in runs drills status; do
+            echoes --post-data '{}' http://nginx-ci:8001/api/v1/internal/backups/$p
+          done
           # Request id: a valid inbound id is kept in the access log, an invalid one is replaced (32 hex).
           curl -s -o /dev/null -H 'X-Request-Id: ci-request-0001' http://127.0.0.1:18000/index.php/x
           curl -s -o /dev/null -H 'X-Request-Id: bad"id' http://127.0.0.1:18000/index.php/y
@@ -1813,21 +1912,24 @@ jobs:
       - if: always()
         name: Clean up
         run: |
-          docker rm -f nginx-ci >/dev/null 2>&1 || true
+          docker rm -f nginx-ci fcgi-ci >/dev/null 2>&1 || true
           docker network rm obs-ci >/dev/null 2>&1 || true
 
   # Phase 9b (PHASE-9B-CONTRACT §9.4, P9B-21, S372, S373): the backup tooling end to end with the real image and an
-  # S3-compatible server (SeaweedFS, compose `backups` profile): shellcheck + systemd units, compose profile isolation,
-  # stanza + full backup (encrypted, reported 201, replay 200), marker A, WAL switch, target time T, marker B,
+  # S3-compatible server (SeaweedFS, compose `backups` profile): shellcheck + script tests + systemd units, compose
+  # profile isolation, stanza + full backup (encrypted, reported 201, replay 200), marker A, WAL switch, target time T, marker B,
   # differential, then restore-drill.sh restores to T into a scratch container, boots the API against it and runs
-  # backups:verify-restore (all checks pass), A present / B absent, drill reported (201, replay 200), < 15 min, and no
-  # secret in any log. Reports go to the API run with `php -S` on the runner (sqlite) at host.docker.internal:8099.
+  # backups:verify-restore (all checks pass), A present / B absent, drill reported (201, replay 200), < 15 min. Another
+  # container can't log in to the replay or the verification server, and the latter has no repository secret
+  # (tests/drill-probe.sh); no secret is ever a command-line argument (tests/argv-shims.sh) or in a log; a drill with
+  # --target-timeline, a failed drill and their teardown; with S3 stopped, Postgres neither restarts nor enters crash
+  # recovery, archive failures are counted, no false status snapshot is sent, and archiving recovers. Reports go to the API run with `php -S` on the runner (sqlite) at host.docker.internal:8099.
   backup-restore:
     name: backup-restore (pgBackRest full + diff, PITR restore, verify)
     needs: changes
     if: needs.changes.outputs.backups == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       # CI-only values (S373: every log of this job is grepped for them at the end).
       PGBACKREST_REPO1_S3_KEY: ci-backup-access-key-7f3a
@@ -1837,13 +1939,19 @@ jobs:
       BACKUP_REPORT_URL: http://host.docker.internal:8099/api/v1/internal/backups
       BACKUP_REPORTER_NAME: ci-db
       COMPOSE_PROFILES: backups
+      # The network the lab's repository is on; restore-drill.sh never guesses one.
+      DRILL_DOCKER_NETWORK: storeplix_default
     steps:
       - uses: actions/checkout@v4
-      - name: shellcheck infrastructure/backup/*.sh
+      - name: shellcheck infrastructure/backup/*.sh + tests
         working-directory: infrastructure/backup
         run: |
           shellcheck --version | head -2
-          shellcheck -x ./*.sh
+          shellcheck -x ./*.sh tests/*.sh
+      # No Docker, no network: redaction vectors, delivery (a 2xx that is not the API's answer is spooled), status
+      # snapshots (plain WAL names, empty stanza, repository down).
+      - name: script tests (redaction, delivery, status snapshot)
+        run: infrastructure/backup/tests/lib-test.sh
       - name: systemd units (systemd-analyze verify + calendars)
         run: |
           sudo useradd --system postgres 2>/dev/null || true
@@ -1862,9 +1970,12 @@ jobs:
         run: |
           COMPOSE_PROFILES='' docker compose config -q
           docker compose --profile backups config -q
-          COMPOSE_PROFILES='' docker compose config --format json > "$RUNNER_TEMP/default.json"
-          docker compose --profile backups config --format json > "$RUNNER_TEMP/backups.json"
-          python3 - "$RUNNER_TEMP/default.json" "$RUNNER_TEMP/backups.json" <<'PY'
+          # The resolved configs contain every secret of this job: kept only for this check, never near the logs.
+          cfg=$(mktemp -d)
+          trap 'rm -rf "$cfg"' EXIT
+          COMPOSE_PROFILES='' docker compose config --format json > "$cfg/default.json"
+          docker compose --profile backups config --format json > "$cfg/backups.json"
+          python3 - "$cfg/default.json" "$cfg/backups.json" <<'PY'
           import json, sys
           default, bk = (json.load(open(p)) for p in sys.argv[1:3])
           d, b = default["services"], bk["services"]
@@ -1889,6 +2000,10 @@ jobs:
           vols = [v.get("source") for v in b["postgres-pitr"].get("volumes", []) if v.get("type") == "volume"]
           if vols != ["pgdata_pitr"]:
               errors.append(f"postgres-pitr must use only the pgdata_pitr volume, got {vols}")
+          # The image declares VOLUME PGDATA: a service without a database must cover it, or it leaves an anonymous volume.
+          for name in ("backup-s3-init", "backup-reporter"):
+              if not any(str(t).startswith("/var/lib/postgresql/data") for t in b[name].get("tmpfs") or []):
+                  errors.append(f"{name} must mount a tmpfs on /var/lib/postgresql/data")
           if any(v.get("source") == "pgdata_pitr" for v in d.get("postgres", {}).get("volumes", [])):
               errors.append("dev postgres must not mount pgdata_pitr")
           img = b["backup-s3"]["image"]
@@ -1915,6 +2030,17 @@ jobs:
           docker compose exec -T postgres-pitr psql -X -At -U storeplix -d storeplix \
             -c "select name || '=' || setting from pg_settings where name in ('wal_level','archive_mode','archive_timeout','archive_command','max_wal_senders') order by name"
           docker compose logs --no-color backup-s3-init
+          # The image's own init (not compose `init: true`) must be PID 1, see the outage step below.
+          [ "$(docker compose exec -T postgres-pitr cat /proc/1/comm)" = tini ] \
+            || { echo "::error::PID 1 of postgres-pitr is not tini"; exit 1; }
+          anon=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$(docker compose ps -aq backup-s3-init)")
+          [ -z "$anon" ] || { echo "::error::backup-s3-init created a volume: ${anon}"; exit 1; }
+          # Every program the scripts call inside the container goes through the argv shims (S373).
+          docker compose cp infrastructure/backup/tests/argv-shims.sh postgres-pitr:/tmp/argv-shims.sh
+          docker compose exec -T -u postgres postgres-pitr bash /tmp/argv-shims.sh install /tmp/argv-shims
+          docker compose run --rm --no-deps -T -v "$PWD/infrastructure/backup/tests:/t:ro" backup-s3-init bash -c \
+            'bash /t/argv-shims.sh install /tmp/s && ARGV_LOG=/tmp/a.log PATH=/tmp/s:$PATH backup-s3-init.sh \
+              && bash /t/argv-shims.sh check /tmp/a.log PGBACKREST_REPO1_S3_KEY PGBACKREST_REPO1_S3_KEY_SECRET'
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
@@ -1957,15 +2083,23 @@ jobs:
           STOREFRONT_REVALIDATE_URL: ''
         run: php artisan migrate --seed --force --database=pgsql_owner
       - name: Report receiver (API on sqlite, php -S :8099)
-        working-directory: apps/api
+        working-directory: apps/api/public
         run: |
           touch "$RUNNER_TEMP/reports.sqlite"
           export DB_CONNECTION=sqlite DB_DATABASE="$RUNNER_TEMP/reports.sqlite" CACHE_STORE=array QUEUE_CONNECTION=sync \
             SESSION_DRIVER=array STOREFRONT_REVALIDATE_URL=''
-          php artisan migrate --force > /dev/null
-          nohup php -S 0.0.0.0:8099 -t public vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php \
+          php ../artisan migrate --force > /dev/null
+          # Laravel's server.php takes the current directory as the public path: php -S must run in public/. From the app
+          # root every request is a PHP error page with status 200, so check the body, not only the code.
+          nohup php -S 0.0.0.0:8099 ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php \
             > "$RUNNER_TEMP/receiver.log" 2>&1 &
-          for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8099/api/v1/health && break; sleep 1; done
+          health=''
+          for _ in $(seq 1 30); do
+            health=$(curl -s http://127.0.0.1:8099/api/v1/health | jq -r '.data.status' 2>/dev/null || true)
+            [ "$health" = ok ] && break
+            sleep 1
+          done
+          [ "$health" = ok ] || { echo "::error::the report receiver does not answer with the API's health JSON"; tail -20 "$RUNNER_TEMP/receiver.log"; exit 1; }
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8099/api/v1/internal/backups/runs)
           [ "$code" = 401 ] || { echo "::error::report endpoint without a bearer answered ${code} (want 401)"; exit 1; }
           # The container reaches the runner through host.docker.internal.
@@ -1974,7 +2108,7 @@ jobs:
       - name: stanza-create, archive check, full backup (encrypted, reported 201, replay 200)
         run: |
           set -o pipefail
-          x() { docker compose exec -T -u postgres postgres-pitr "$@"; }
+          x() { docker compose exec -T -u postgres -e ARGV_LOG=/tmp/argv.log postgres-pitr bash -c 'PATH=/tmp/argv-shims:$PATH exec "$@"' bash "$@"; }
           x pgbackrest --stanza=storeplix stanza-create 2>&1 | tee "$RUNNER_TEMP/stanza.log"
           x run-backup.sh check 2>&1 | tee "$RUNNER_TEMP/check.log"
           grep -q 'report to /runs: HTTP 201' "$RUNNER_TEMP/check.log" || { echo "::error::archive_check run not reported"; exit 1; }
@@ -1994,7 +2128,7 @@ jobs:
         run: |
           set -o pipefail
           q() { docker compose exec -T postgres-pitr psql -X -At -v ON_ERROR_STOP=1 -U storeplix -d storeplix -c "$1"; }
-          x() { docker compose exec -T -u postgres postgres-pitr "$@"; }
+          x() { docker compose exec -T -u postgres -e ARGV_LOG=/tmp/argv.log postgres-pitr bash -c 'PATH=/tmp/argv-shims:$PATH exec "$@"' bash "$@"; }
           wait_archived() {
             local seg="$1"
             for _ in $(seq 1 90); do
@@ -2022,11 +2156,14 @@ jobs:
           x report-status.sh 2>&1 | tee "$RUNNER_TEMP/status.log"
           grep -q 'report to /status: HTTP 202' "$RUNNER_TEMP/status.log" || { echo "::error::status snapshot not accepted (202)"; exit 1; }
           x cat /var/spool/storeplix-backup/last/last-status.json | jq -e '.repository.encrypted == true and .repository.full_count == 1 and .repository.differential_count == 1 and .archiver.archive_mode == "on"'
+          x cat /var/spool/storeplix-backup/last/last-status.json | jq -e '.archiver.last_archived_wal | test("^[0-9A-F]{24}$")'
+          docker compose exec -T -u postgres postgres-pitr bash /tmp/argv-shims.sh check /tmp/argv.log \
+            PGBACKREST_REPO1_S3_KEY PGBACKREST_REPO1_S3_KEY_SECRET PGBACKREST_REPO1_CIPHER_PASS BACKUP_REPORT_TOKEN
       - name: Restore drill to T (restore-drill.sh --docker), verify, A present / B absent, reported
         env:
           DRILL_API_PATH: ${{ github.workspace }}/apps/api
           DRILL_IMAGE: storeplix-postgres-backup:dev
-          DRILL_DOCKER_NETWORK: storeplix_default
+          DRILL_KEEP_DIR: ${{ runner.temp }}/drill-keep
           PGBACKREST_STANZA: storeplix
           PGBACKREST_REPO1_S3_BUCKET: storeplix-backups-dev
           PGBACKREST_REPO1_S3_ENDPOINT: http://backup-s3:9000
@@ -2037,9 +2174,14 @@ jobs:
         run: |
           set -o pipefail
           export BACKUP_SPOOL_DIR="$RUNNER_TEMP/spool"
+          T_DIR="$PWD/infrastructure/backup/tests"
+          "$T_DIR/argv-shims.sh" install "$RUNNER_TEMP/argv-shims"
           start=$(date +%s)
           set +e
-          infrastructure/backup/restore-drill.sh --docker --keep --target "$T" --run-by "CI backup-restore" \
+          # The docker shim also runs the probe against the replay server just before the drill stops it.
+          PATH="$RUNNER_TEMP/argv-shims:$PATH" ARGV_LOG="$RUNNER_TEMP/argv-drill.log" \
+            DRILL_PROBE="$T_DIR/drill-probe.sh" DRILL_PROBE_LOG="$RUNNER_TEMP/probe-replay.log" \
+            infrastructure/backup/restore-drill.sh --docker --keep --target "$T" --run-by "CI backup-restore" \
             > "$RUNNER_TEMP/drill.out" 2> "$RUNNER_TEMP/drill.err"
           code=$?
           set -e
@@ -2050,20 +2192,37 @@ jobs:
           grep -Eq '^DRILL-[0-9]{4,} passed' "$RUNNER_TEMP/drill.out" || { echo "::error::drill not reported as passed"; exit 1; }
           [ "$elapsed" -lt 900 ] || { echo "::error::drill took ${elapsed} s (>= 15 min)"; exit 1; }
           jq -e '[.checks[] | select(.passed | not)] | length == 0' "$BACKUP_SPOOL_DIR/last/last-drill.json"
-          jq -e '[.checks[].key] | index("api_boots") != null and index("migrations_current") != null and index("tenant_reads_isolated") != null' \
-            "$BACKUP_SPOOL_DIR/last/last-drill.json"
+          # A passed drill carries every mandatory check (the API stores it as failed otherwise), and JSON integers.
+          missing=$(jq -r '["migrations_current", "rls_enabled", "roles_present", "row_counts_sane", "latest_row_before_target",
+            "tenant_reads_isolated", "foreign_keys_valid", "sequences_ahead", "extensions_present", "api_boots"]
+            - [.checks[] | select(.passed == true) | .key] | join(", ")' "$BACKUP_SPOOL_DIR/last/last-drill.json")
+          [ -z "$missing" ] || { echo "::error::the passed drill did not send: ${missing}"; exit 1; }
+          jq -e '[.durations[]] | length == 4 and all(type == "number" and floor == .)' "$BACKUP_SPOOL_DIR/last/last-drill.json"
           pg=$(docker ps --format '{{.Names}}' | grep -E '^storeplix-drill-.*-pg$' | head -n 1)
-          s() { docker exec -u postgres "$pg" psql -X -At -U storeplix_owner -d storeplix -c "$1"; }
+          # storeplix (superuser): the marker table belongs to it, storeplix_owner may not read it.
+          s() { docker exec -u postgres "$pg" psql -X -At -v ON_ERROR_STOP=1 -U storeplix -d storeplix -c "$1"; }
           a=$(s "select count(*) from ci_pitr_marker where name = 'A'")
           b=$(s "select count(*) from ci_pitr_marker where name = 'B'")
           echo "restored to ${T}: marker A=${a}, marker B=${b}"
           if [ "$a" != 1 ] || [ "$b" != 0 ]; then
             echo "::error::PITR to T must keep A and drop B (A=${a}, B=${b})"; exit 1
           fi
+          # Negative tests: another container on the repository network can't log in to the replay server (probed by the
+          # shim while it ran) or to the verification server, which holds no repository secret and is alone on its network.
+          cat "$RUNNER_TEMP/probe-replay.log"
+          grep -qx 'probe replay: PASSED' "$RUNNER_TEMP/probe-replay.log" || { echo "::error::the replay server was not probed or is open"; exit 1; }
+          "$T_DIR/drill-probe.sh" verify "$pg" | tee "$RUNNER_TEMP/probe-verify.log"
+          # The connection file of --keep: 0600; its password is in no argument and no output (S373).
+          restore_env=$(find "$DRILL_KEEP_DIR" -name restore.env)
+          [ "$(stat -c %a "$restore_env")" = 600 ] || { echo "::error::${restore_env} must be 0600"; exit 1; }
+          set -a
+          # shellcheck disable=SC1090
+          . "$restore_env"
+          set +a
+          "$T_DIR/argv-shims.sh" check "$RUNNER_TEMP/argv-drill.log" PGBACKREST_REPO1_S3_KEY PGBACKREST_REPO1_S3_KEY_SECRET \
+            PGBACKREST_REPO1_CIPHER_PASS BACKUP_REPORT_TOKEN DB_RESTORE_PASSWORD APP_KEY
           # The verify command on its own, as the runbook runs it (JSON, all checks pass).
-          (cd apps/api && DB_RESTORE_HOST=127.0.0.1 DB_RESTORE_PORT=5434 DB_RESTORE_DATABASE=storeplix \
-            DB_RESTORE_USERNAME=storeplix DB_RESTORE_PASSWORD=x CACHE_STORE=array \
-            php artisan backups:verify-restore --connection=pgsql_restore --target="$T" --json) | tee "$RUNNER_TEMP/verify.json"
+          (cd apps/api && DB_RESTORE_HOST=127.0.0.1 DB_RESTORE_PORT=5434 php artisan backups:verify-restore --connection=pgsql_restore --target="$T" --json) | tee "$RUNNER_TEMP/verify.json"
           jq -e '.passed == true' "$RUNNER_TEMP/verify.json"
           # Replay of the drill report → 200 (P9B-8).
           code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${BACKUP_REPORT_TOKEN}" \
@@ -2072,12 +2231,108 @@ jobs:
           [ "$code" = 200 ] || { echo "::error::drill replay answered ${code} (want 200)"; exit 1; }
           # shellcheck disable=SC2016
           php -r '$db = new PDO("sqlite:" . $argv[1]);
+            echo "stored_result=", $db->query("select result from restore_drills")->fetchColumn(), PHP_EOL;
             foreach (["backup_runs", "restore_drills", "backup_status_reports"] as $t) {
               echo $t, "=", $db->query("select count(*) from $t")->fetchColumn(), PHP_EOL; }' "$RUNNER_TEMP/reports.sqlite" \
             | tee "$RUNNER_TEMP/rows.txt"
-          for want in backup_runs=3 restore_drills=1 backup_status_reports=1; do
+          for want in stored_result=passed backup_runs=3 restore_drills=1 backup_status_reports=1; do
             grep -qx "$want" "$RUNNER_TEMP/rows.txt" || { echo "::error::expected ${want} in the receiver database"; exit 1; }
           done
+      - name: Drill options and teardown (--target-timeline, invalid input, a failed drill)
+        env:
+          DRILL_API_PATH: ${{ github.workspace }}/apps/api
+          DRILL_IMAGE: storeplix-postgres-backup:dev
+          DRILL_SCRATCH_PORT: '5435'
+          DRILL_API_PORT: '18091'
+          PGBACKREST_STANZA: storeplix
+          PGBACKREST_REPO1_S3_BUCKET: storeplix-backups-dev
+          PGBACKREST_REPO1_S3_ENDPOINT: http://backup-s3:9000
+          PGBACKREST_REPO1_S3_REGION: us-east-1
+          PGBACKREST_REPO1_S3_URI_STYLE: path
+          BACKUP_REPORTER_NAME: ci-drill
+        run: |
+          set -o pipefail
+          drill() { infrastructure/backup/restore-drill.sh --docker --no-report --run-by "CI options" "$@"; }
+          objects() { { docker ps -a --format '{{.Names}}'; docker volume ls -q; docker network ls --format '{{.Name}}'; } | grep '^storeplix-drill-' | sort; }
+          before=$(objects)
+          for bad in '' 0 -1 1x 0x '1 --set=x' "current'"; do
+            code=0; drill --target "$T" --target-timeline "$bad" > /dev/null 2>&1 || code=$?
+            [ "$code" = 2 ] || { echo "::error::--target-timeline '${bad}' was not refused (exit ${code})"; exit 1; }
+          done
+          drill --target "$T" --target-timeline current > "$RUNNER_TEMP/drill-timeline.out" 2> "$RUNNER_TEMP/drill-timeline.err" \
+            || { cat "$RUNNER_TEMP/drill-timeline.err"; echo "::error::the drill with --target-timeline current failed"; exit 1; }
+          jq -e '.result == "passed" and (.notes | contains("Target timeline: current"))' "$RUNNER_TEMP/drill-timeline.out" > /dev/null
+          # A target before the first backup: failed at stage restore with pgBackRest's error, exit 1.
+          code=0
+          drill --target 2026-01-01T00:00:00Z > "$RUNNER_TEMP/drill-failed.out" 2> "$RUNNER_TEMP/drill-failed.err" || code=$?
+          jq -c '{result, notes, checks}' "$RUNNER_TEMP/drill-failed.out"
+          [ "$code" = 1 ] || { echo "::error::a failed drill exited ${code} (want 1)"; exit 1; }
+          jq -e '.result == "failed" and .checks == [] and (.notes | contains("unable to find backup set with stop time less than"))' \
+            "$RUNNER_TEMP/drill-failed.out" > /dev/null
+          # An app that answers 200 with a PHP error page and can't run the verify command: failed, never a short pass.
+          mkdir -p "$RUNNER_TEMP/not-an-app/public"
+          code=0
+          DRILL_API_PATH="$RUNNER_TEMP/not-an-app" drill --target "$T" > "$RUNNER_TEMP/drill-noboot.out" 2> "$RUNNER_TEMP/drill-noboot.err" || code=$?
+          jq -c '{result, notes, checks}' "$RUNNER_TEMP/drill-noboot.out"
+          [ "$code" = 1 ] || { echo "::error::a drill without its checks exited ${code} (want 1)"; exit 1; }
+          jq -e '.result == "failed" and (.notes | contains("checks missing: migrations_current"))
+            and ([.checks[] | select(.key == "api_boots") | .passed] == [false])' "$RUNNER_TEMP/drill-noboot.out" > /dev/null
+          # The API has the last word: a receiver that stores the drill as failed makes the script fail too.
+          cat > "$RUNNER_TEMP/failed-drill.php" <<'PHP'
+          <?php
+          http_response_code(201);
+          header('Content-Type: application/json');
+          echo json_encode(['data' => ['id' => '01jqa0000000000000000000ab', 'number' => 42, 'result' => 'failed', 'checks' => []]]);
+          PHP
+          php -S 127.0.0.1:18192 "$RUNNER_TEMP/failed-drill.php" > /dev/null 2>&1 &
+          stub=$!
+          code=0
+          BACKUP_SPOOL_DIR="$RUNNER_TEMP/spool-stub" BACKUP_REPORT_URL=http://127.0.0.1:18192 \
+            infrastructure/backup/restore-drill.sh --docker --target "$T" --run-by "CI stored result" \
+            > "$RUNNER_TEMP/drill-stored.out" 2> "$RUNNER_TEMP/drill-stored.err" || code=$?
+          kill "$stub"
+          cat "$RUNNER_TEMP/drill-stored.out"
+          [ "$code" = 1 ] && grep -q '^DRILL-0042 failed' "$RUNNER_TEMP/drill-stored.out" \
+            || { echo "::error::the script did not follow the stored result (exit ${code})"; tail -5 "$RUNNER_TEMP/drill-stored.err"; exit 1; }
+          after=$(objects)
+          [ "$before" = "$after" ] || { echo "::error::a drill without --keep left something behind"; diff <(echo "$before") <(echo "$after"); exit 1; }
+      - name: S3 outage (no Postgres restart or crash recovery, failures counted, archiving recovers)
+        run: |
+          q() { docker compose exec -T postgres-pitr psql -X -At -v ON_ERROR_STOP=1 -U storeplix -d storeplix -c "$1"; }
+          pg=$(docker compose ps -q postgres-pitr)
+          state() { docker inspect -f '{{.RestartCount}} {{.State.StartedAt}}' "$pg"; q 'select pg_postmaster_start_time()'; }
+          before=$(state)
+          failed_before=$(q 'select failed_count from pg_stat_archiver')
+          since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          docker compose stop backup-s3
+          # 100 s without the repository, a WAL switch every 5 s.
+          for _ in $(seq 1 20); do
+            q "insert into ci_pitr_marker (name) values (gen_random_uuid()::text); select pg_switch_wal()" > /dev/null
+            sleep 5
+          done
+          failed_after=$(q 'select failed_count from pg_stat_archiver')
+          echo "archive failures: ${failed_before} -> ${failed_after}"
+          [ "$failed_after" -gt "$failed_before" ] || { echo "::error::no archive failure was recorded while S3 was down"; exit 1; }
+          # With the repository unreachable no snapshot (0 backups, 0 bytes) may be sent.
+          docker compose exec -T -u postgres postgres-pitr report-status.sh 2>&1 | tee "$RUNNER_TEMP/status-outage.log" || true
+          grep -q 'no status snapshot sent' "$RUNNER_TEMP/status-outage.log" || { echo "::error::a status snapshot was sent without a repository"; exit 1; }
+          docker compose exec -T postgres-pitr sh -c '! ls /var/spool/storeplix-backup/status-*.json 2>/dev/null' \
+            || { echo "::error::a status snapshot was spooled without a repository"; exit 1; }
+          [ "$(state)" = "$before" ] || { echo "::error::Postgres restarted during the outage"; echo "before: ${before}"; echo "after: $(state)"; exit 1; }
+          docker compose logs --no-color --since "$since" postgres-pitr > "$RUNNER_TEMP/outage.log" 2>&1
+          if grep -E 'terminating any other active server processes|all server processes terminated|was interrupted|not properly shut down|automatic recovery in progress|server process .* (exited with exit code|was terminated)' "$RUNNER_TEMP/outage.log"; then
+            echo "::error::Postgres crashed during the outage"; exit 1
+          fi
+          docker compose start backup-s3
+          seg=$(q 'select pg_walfile_name(pg_switch_wal())')
+          for _ in $(seq 1 90); do
+            last=$(q "select coalesce(last_archived_wal, '') from pg_stat_archiver")
+            [[ "$last" > "$seg" || "$last" == "$seg" ]] && break
+            sleep 2
+          done
+          [[ "$last" > "$seg" || "$last" == "$seg" ]] || { echo "::error::archiving did not recover (want ${seg}, last ${last})"; exit 1; }
+          docker compose exec -T -u postgres postgres-pitr pgbackrest --stanza=storeplix check > /dev/null
+          echo "archiving recovered at ${last}; state unchanged: $(state | tr '\n' ' ')"
       - name: No secret in any output (S373)
         if: always()
         run: |
@@ -2085,8 +2340,10 @@ jobs:
           docker compose exec -T postgres-pitr sh -c 'cat /var/log/pgbackrest/*.log' > "$RUNNER_TEMP/pgbackrest-files.log" 2>&1 || true
           docker compose exec -T postgres-pitr sh -c 'cat /var/spool/storeplix-backup/last/*.json' > "$RUNNER_TEMP/payloads.log" 2>&1 || true
           cat "$RUNNER_TEMP"/spool/last/*.json > "$RUNNER_TEMP/drill-payloads.log" 2>/dev/null || true
+          # The random password of the kept scratch counts too.
+          scratch_password=$(sed -n 's/^DB_RESTORE_PASSWORD=//p' "$RUNNER_TEMP"/drill-keep/*/restore.env 2>/dev/null || true)
           leaks=0
-          for v in "$PGBACKREST_REPO1_S3_KEY" "$PGBACKREST_REPO1_S3_KEY_SECRET" "$PGBACKREST_REPO1_CIPHER_PASS" "$BACKUP_REPORT_TOKEN"; do
+          for v in "${scratch_password:-no-scratch-was-kept}" "$PGBACKREST_REPO1_S3_KEY" "$PGBACKREST_REPO1_S3_KEY_SECRET" "$PGBACKREST_REPO1_CIPHER_PASS" "$BACKUP_REPORT_TOKEN"; do
             if grep -lF -- "$v" "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/*.out "$RUNNER_TEMP"/*.err "$RUNNER_TEMP"/*.json 2>/dev/null; then
               echo "::error::a secret value appears in the files above"; leaks=1
             fi
@@ -2106,6 +2363,7 @@ jobs:
         run: |
           docker ps -a --format '{{.Names}}' | grep -E '^storeplix-drill-' | xargs -r docker rm -f || true
           docker volume ls --format '{{.Name}}' | grep -E '^storeplix-drill-' | xargs -r docker volume rm -f || true
+          docker network ls --format '{{.Name}}' | grep -E '^storeplix-drill-' | xargs -r docker network rm || true
           docker compose down -v --remove-orphans || true
 
   # Single required status for branch protection.

@@ -25,10 +25,11 @@
 #   Without the profile no monitoring container runs; the app still logs JSON (LOG_STACK=json) with a request id.
 #
 # Backups lab (Phase 9b, PHASE-9B-CONTRACT §9.1, docs/deployment/BACKUP-RESTORE.md §9) — OFF unless the profile is named:
-#   docker compose --profile backups up -d --build
+#   Use a project of its own and name the services: a plain `up -d` would also start or recreate the dev stack.
+#   docker compose -p storeplix-lab --profile backups up -d --build backup-s3 backup-s3-init postgres-pitr
 #   postgres-pitr (Postgres 16 + pgBackRest, OWN volume pgdata_pitr) ... 127.0.0.1:5433
 #   backup-s3 (S3-compatible server, dev/CI only) ..................... 127.0.0.1:9000 (S3 API) / :9001 (filer UI)
-#   The dev `postgres` service and its `pgdata` volume are never touched by this profile.
+#   The dev `postgres` service and its `pgdata` volume are never touched by these services.
 #
 # Ports (dev defaults moved off 8000/5173/5174/3000 so Store Plix can run beside other local projects)
 #   - Node dev servers listen on the SAME port inside and outside the container: storefront 3010, merchant 5183,
@@ -291,6 +292,12 @@ x-backup-image: &backup-image
     context: ./infrastructure
     dockerfile: docker/postgres-backup/Dockerfile
   image: storeplix-postgres-backup:dev
+
+# The image inherits `VOLUME /var/lib/postgresql/data` from postgres. A service that runs no database mounts a tmpfs
+# there, so Docker does not create an anonymous volume for it on every start.
+x-backup-no-data: &backup-no-data
+  tmpfs:
+    - /var/lib/postgresql/data:size=1m
 
 x-backup-repo-env: &backup-repo-env
   PGBACKREST_STANZA: storeplix
@@ -1012,7 +1019,7 @@ services:
 
   # One-shot: bucket `storeplix-backups-dev` (+ versioning, P9B-6) via S3 PUT with curl SigV4; idempotent.
   backup-s3-init:
-    <<: *backup-image
+    <<: [*backup-image, *backup-no-data]
     profiles: ["backups"]
     command: ["backup-s3-init.sh"]
     environment:
@@ -1023,10 +1030,11 @@ services:
     restart: "no"
 
   # Postgres 16 + pgBackRest (P9B-2): archive_command → repository, stanza `storeplix`. First run (BACKUP-RESTORE §9):
-  #   docker compose --profile backups exec -u postgres postgres-pitr pgbackrest --stanza=storeplix stanza-create
-  #   docker compose --profile backups exec -u postgres postgres-pitr run-backup.sh full
-  # Runs and status reports go to http://nginx:8001/api/v1/internal/backups (start the default stack too; when it is
-  # down the reports are spooled and the backup still succeeds).
+  #   docker compose -p storeplix-lab --profile backups exec -u postgres postgres-pitr pgbackrest --stanza=storeplix stanza-create
+  #   docker compose -p storeplix-lab --profile backups exec -u postgres postgres-pitr run-backup.sh full
+  # Runs and status reports go to $BACKUP_REPORT_URL (default nginx:8001 of the same project; the lab in
+  # BACKUP-RESTORE §9 uses a receiver on your machine). When it is down the reports are spooled and the backup still
+  # succeeds. PID 1 is tini, from the image (a pgBackRest failure must not restart Postgres): no `init: true` needed.
   postgres-pitr:
     <<: *backup-image
     profiles: ["backups"]
@@ -1064,13 +1072,13 @@ services:
 
   # Optional: the 15-minute status snapshot (report-status.sh) in a loop, like the production status timer.
   backup-reporter:
-    <<: *backup-image
+    <<: [*backup-image, *backup-no-data]
     profiles: ["backups"]
     command:
       - bash
       - -c
       - >-
-        while :; do su-exec postgres report-status.sh || echo "status report not delivered (spooled)";
+        while :; do su-exec postgres report-status.sh || echo "status report not delivered (see the lines above)";
         sleep "$${BACKUP_STATUS_INTERVAL_SECONDS:-900}"; done
     environment:
       <<: *backup-repo-env

@@ -11,7 +11,7 @@
 #     image, so a data directory moves between them without a collation change. Bump both together.
 #   - pgBackRest 2.60.0 (released 2026-10-18; 2.60.1 of 2026-11-16 was < 14 days old). Built from the release tarball,
 #     verified by SHA-256. Supports PostgreSQL 16, `repo1-s3-uri-style=path` and http:// S3 endpoints (dev/CI only).
-#   - Runtime libraries come from the pinned Alpine 3.24 branch (security fixes only). Alpine drops superseded package
+#   - tini (the init, see ENTRYPOINT) and the runtime libraries come from the pinned Alpine 3.24 branch (security fixes only). Alpine drops superseded package
 #     versions from its mirrors, so they are not pinned to exact apk versions (recorded in RUNBOOK §14).
 
 ARG PG_IMAGE=postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
@@ -20,7 +20,8 @@ FROM ${PG_IMAGE} AS build
 ARG PGBACKREST_VERSION=2.60.0
 ARG PGBACKREST_SHA256=7409309d5b69365ecc21f3f9c377056a6a4cdc327ce062e41354a442989d22d0
 RUN set -eux; \
-    apk add --no-cache --virtual .build-deps build-base meson ninja pkgconf curl \
+    # py3-yaml: the 2.60 meson build runs build/build.py, which imports yaml.
+    apk add --no-cache --virtual .build-deps build-base meson ninja pkgconf py3-yaml curl \
         openssl-dev lz4-dev zstd-dev bzip2-dev libxml2-dev zlib-dev; \
     # libpq headers + pkg-config file ship with the postgres image under /usr/local; fall back to Alpine's libpq-dev.
     if [ ! -f /usr/local/lib/pkgconfig/libpq.pc ]; then apk add --no-cache --virtual .libpq-dev libpq-dev; fi; \
@@ -42,7 +43,7 @@ LABEL org.opencontainers.image.title="storeplix-postgres-backup" \
       org.opencontainers.image.description="PostgreSQL 16 + pgBackRest ${PGBACKREST_VERSION} (Store Plix Phase 9b)"
 
 RUN set -eux; \
-    apk add --no-cache bash curl jq openssl su-exec tzdata \
+    apk add --no-cache bash curl jq openssl su-exec tini tzdata \
         lz4-libs zstd-libs libbz2 libxml2 zlib; \
     if ! ls /usr/local/lib/libpq.so.5* >/dev/null 2>&1; then apk add --no-cache libpq; fi; \
     install -d -o postgres -g postgres -m 0750 /var/spool/pgbackrest /var/log/pgbackrest /var/lib/pgbackrest; \
@@ -63,5 +64,12 @@ RUN set -eux; \
     postgres --version | grep -q ' 16\.'; \
     chown root:postgres /etc/pgbackrest; chmod 0775 /etc/pgbackrest
 
-ENTRYPOINT ["storeplix-entrypoint.sh"]
+# PID 1 must be a real init, in the image itself (a VM or `docker run` gets it too, not only compose). pgBackRest's async
+# archive-push process is orphaned on purpose; with Postgres as PID 1 it is re-parented to the postmaster, which takes
+# its non-zero exit (repository down) for a crashed server process and restarts the whole database. tini adopts and
+# reaps it instead, and forwards signals (STOPSIGNAL SIGINT = fast shutdown). -s: also works under `docker run --init`.
+# The data VOLUME is inherited from the base image and cannot be removed here: a container of this image that runs no
+# database must mount a tmpfs there (compose: backup-s3-init, backup-reporter) or run with --rm, else Docker leaves an
+# anonymous volume behind.
+ENTRYPOINT ["/sbin/tini", "-s", "--", "storeplix-entrypoint.sh"]
 CMD ["postgres"]

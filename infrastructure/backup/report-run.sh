@@ -32,6 +32,10 @@ done
 case "$kind" in full|differential|expire|archive_check) ;; *) die "--kind must be full, differential, expire or archive_check" ;; esac
 case "$status" in succeeded|failed) ;; *) die "--status must be succeeded or failed" ;; esac
 [ -n "$started" ] && [ -n "$finished" ] || die "--started and --finished are required (ISO 8601 UTC)"
+# Both strict UTC ISO. The API refuses (422) a run that ends before it starts or lasts more than 7 days: never send one.
+jq -ne --arg s "$started" --arg f "$finished" \
+  '(($f | fromdateiso8601) - ($s | fromdateiso8601)) as $d | $d >= 0 and $d <= 604800' >/dev/null 2>&1 \
+  || die "--started and --finished must be YYYY-MM-DDTHH:MM:SSZ, finished 0 s to 7 days after started; nothing sent"
 if [ -n "$label" ] && ! [[ "$label" =~ ^[0-9A-Za-z_-]{1,64}$ ]]; then
   log "ignoring label with unexpected characters"
   label=""
