@@ -44,6 +44,9 @@ curl -X POST http://demo.localhost:3010/api/revalidate \
 | `TRUSTED_PROXY` | `true` only behind our own proxy that overwrites `X-Forwarded-Host` |
 | `STOREFRONT_MEDIA_ORIGINS` | Exact media origins (e.g. `http://localhost:8010,https://cdn.storeplix.com`) for `next/image` remotePatterns — read at **build** time; also the only origins where http logo/icon URLs are accepted |
 | `STOREFRONT_LOCAL_PORT` | Port used in canonical URLs for `*.localhost` / `*.test` hosts (default 3010) |
+| `STOREFRONT_CACHE_REDIS_URL` | Phase 9c: shared ISR/data cache Redis (`redis://storefront:password@redis-cache:6379/0`; ACL user `storefront`, the `default` user is off). Empty = Next's default per-process cache. Read when `next start` loads its config; never used by `next build` |
+| `STOREFRONT_CACHE_MAX_TTL` | Cap on a cache entry's TTL in seconds (default 86400, clamped 60–604800) |
+| `STOREFRONT_BUILD_ID` | Optional build id (e.g. the git sha) when replicas of one release are built separately; otherwise ship one `.next` output to every replica |
 
 ## How it works
 
@@ -64,6 +67,11 @@ curl -X POST http://demo.localhost:3010/api/revalidate \
   `store:{host}` + 300 s, preview: `no-store`). A store with no active products, or a failing feed, shows
   placeholder cards. Prices are paisa, formatted by `lib/format.ts`. Cards have no links until the PDP (Phase 5).
 - Pages read request headers, so they're rendered dynamically: `next build` never calls the API.
+- **Shared cache** (`lib/shared-cache/`, PHASE-9C §4.1): with `STOREFRONT_CACHE_REDIS_URL` set, Next's `cacheHandler`
+  stores tagged fetch entries in a separate Redis so every replica sees the same entries and one
+  `POST /api/revalidate` expires a shop on all of them (503 `revalidate_failed` if Redis didn't confirm). Reads fail
+  open (a Redis outage = cache misses). Keys `spsf:{buildId}:e:{sha256}` (TTL) and tag markers `spsf:{buildId}:t:{tag}`
+  (no TTL), ordered by Redis `TIME`.
 
 ## Scripts
 
