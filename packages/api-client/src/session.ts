@@ -65,7 +65,9 @@ const SIGNED_IN = '1';
 
 export function createSessionStore(options: SessionStoreOptions): SessionStore {
   const { prefix } = options;
-  const now = options.now ?? Date.now;
+  // Read the clock at call time, never a captured `Date.now`: callers that fake or replace `Date` after this store is
+  // created (Vitest fake timers) must see the same "now" as the rest of the app, or expiry checks disagree and loop.
+  const now = options.now ?? (() => Date.now());
   const tab = safe(() => options.sessionStorage ?? globalThis.sessionStorage);
   const prefs = safe(() => options.prefsStorage ?? globalThis.localStorage);
   const keys = {
