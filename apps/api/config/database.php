@@ -138,6 +138,44 @@ return [
             'sslmode' => env('DB_SSLMODE', 'prefer'),
         ],
 
+        // Phase 9c (PHASE-9C §2.1, P9C-1/P9C-2, ADR 0033): an optional streaming read replica, reached ONLY through
+        // App\Domain\Tenancy\Support\ReplicaDb (explicit replica reads; never Laravel `read`/`write` arrays). Empty
+        // DB_REPLICA_HOST = not configured: every read stays on the primary. Same database and credentials as `pgsql` /
+        // `pgsql_admin`; every session is read-only through the connection options (kept on reconnect) and the connect
+        // timeout is 2 s. `pgsql_replica` is the app role (RLS applies, RlsSession sets its GUCs);
+        // `pgsql_admin_replica` is the platform role (only where PlatformDb is allowed).
+        'pgsql_replica' => [
+            'driver' => 'pgsql',
+            'host' => env('DB_REPLICA_HOST', ''),
+            'port' => env('DB_REPLICA_PORT', '5432'),
+            'database' => env('DB_DATABASE', 'laravel'),
+            'username' => env('DB_USERNAME', 'root'),
+            'password' => env('DB_PASSWORD', ''),
+            'charset' => env('DB_CHARSET', 'utf8'),
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'search_path' => 'public',
+            'sslmode' => env('DB_SSLMODE', 'prefer'),
+            'server_options' => ['default_transaction_read_only' => 'on'],
+            'options' => [PDO::ATTR_TIMEOUT => 2],
+        ],
+
+        'pgsql_admin_replica' => [
+            'driver' => 'pgsql',
+            'host' => env('DB_REPLICA_HOST', ''),
+            'port' => env('DB_REPLICA_PORT', '5432'),
+            'database' => env('DB_DATABASE', 'laravel'),
+            'username' => env('DB_ADMIN_USERNAME', env('DB_USERNAME', 'root')),
+            'password' => env('DB_ADMIN_PASSWORD', env('DB_PASSWORD', '')),
+            'charset' => env('DB_CHARSET', 'utf8'),
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'search_path' => 'public',
+            'sslmode' => env('DB_SSLMODE', 'prefer'),
+            'server_options' => ['default_transaction_read_only' => 'on'],
+            'options' => [PDO::ATTR_TIMEOUT => 2],
+        ],
+
         // Phase 9b (PHASE-9B §8.2, §8.4): a restored scratch copy for `backups:verify-restore` and
         // `backups:export-tenant-rows` only — never used by the app otherwise. Empty unless a drill sets DB_RESTORE_*.
         'pgsql_restore' => [

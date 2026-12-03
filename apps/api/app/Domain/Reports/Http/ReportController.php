@@ -10,11 +10,13 @@ use App\Domain\Expenses\ExpenseRevision;
 use App\Domain\Reports\DeliveryReport;
 use App\Domain\Reports\Http\Requests\ReportRangeRequest;
 use App\Domain\Reports\ProfitReport;
+use App\Domain\Reports\ReportDb;
 use App\Domain\Reports\ReportRange;
 use App\Domain\Reports\SalesReport;
 use App\Domain\Shared\Http\ApiException;
 use App\Domain\Stores\Models\Store;
 use App\Domain\Tenancy\Authorization\Permission;
+use App\Domain\Tenancy\Support\ReplicaDb;
 use App\Domain\Tenancy\Support\TenantCache;
 use App\Domain\Tenancy\TenantContext;
 use Closure;
@@ -24,6 +26,9 @@ use Illuminate\Support\Facades\Gate;
 /**
  * Reports (PHASE-7-CONTRACT §6.3, P7-18/P7-19): live aggregates in the store timezone, cached per tenant 120 s.
  * Sales and Delivery: every role. Profit: ViewCosts (403) and feature `profit_reports` (402).
+ * PHASE-9C §2.2 (Q425): a cache miss builds the report on the read replica when it is healthy (ReplicaDb, app role, RLS
+ * and the explicit tenant/store filters still apply); the permission, feature and expense-revision checks stay on the
+ * primary.
  */
 final class ReportController
 {
@@ -78,7 +83,7 @@ final class ReportController
         $range = ReportRange::resolve($validated['from'] ?? null, $validated['to'] ?? null, $store->timezone ?: 'Asia/Dhaka');
 
         $payload = $this->cache->remember(self::cacheKey($type, $range->cacheHash($store->id), $type === 'profit' ? $this->expenses->token($store->id) : null), self::CACHE_SECONDS, fn () => [
-            'data' => $build($range),
+            'data' => app(ReplicaDb::class)->tenantRead(fn (?string $connection) => ReportDb::using($connection, fn () => $build($range))),
             'meta' => $range->meta($store->currency ?: 'BDT') + ['generated_at' => now()->toIso8601ZuluString()],
         ]);
 

@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Domain\Admin\Analytics;
 
 use App\Domain\Tenancy\Support\PlatformDb;
+use App\Domain\Tenancy\Support\ReplicaDb;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 /**
@@ -17,13 +19,19 @@ use RuntimeException;
  */
 final class AnalyticsData
 {
+    /** PHASE-9C §2.2: the connection of the read() in progress (null = the platform connection). */
+    private static ?string $readConnection = null;
+
     public static function db(): ConnectionInterface
     {
-        return PlatformDb::connection(); // cross-tenant: platform analytics
+        // cross-tenant: platform analytics
+        return self::$readConnection !== null ? DB::connection(self::$readConnection) : PlatformDb::connection();
     }
 
     /**
-     * Runs request-path reads in one read transaction with `statement_timeout` 15 s (Postgres).
+     * Runs request-path reads in one read transaction with `statement_timeout` 15 s (Postgres). PHASE-9C §2.2 (Q425): on
+     * the read replica (platform role) when it is healthy, else on the platform connection (ReplicaDb); every db() call
+     * inside the callback uses that connection.
      *
      * @template T
      *
@@ -32,15 +40,23 @@ final class AnalyticsData
      */
     public static function read(callable $callback): mixed
     {
-        $db = self::db();
-        if ($db->getDriverName() !== 'pgsql') {
-            return $callback();
-        }
+        return app(ReplicaDb::class)->platformRead(function (?string $connection) use ($callback) {
+            $previous = self::$readConnection;
+            self::$readConnection = $connection;
+            try {
+                $db = self::db();
+                if ($db->getDriverName() !== 'pgsql') {
+                    return $callback();
+                }
 
-        return $db->transaction(function () use ($db, $callback) {
-            $db->statement("SET LOCAL statement_timeout = '15s'");
+                return $db->transaction(function () use ($db, $callback) {
+                    $db->statement("SET LOCAL statement_timeout = '15s'");
 
-            return $callback();
+                    return $callback();
+                });
+            } finally {
+                self::$readConnection = $previous;
+            }
         });
     }
 

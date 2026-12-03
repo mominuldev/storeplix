@@ -126,6 +126,23 @@ class RestoreVerifier
         if ((bool) $priv->u || (bool) $priv->d) {
             return self::check('rls_enabled', false, 'App role may change audit_logs');
         }
+        // PHASE-9C P9C-5 / S380: every partition of a tenant table (pg_inherits) is forced, has no policy, and neither
+        // the app nor the admin role (nor PUBLIC) may touch it directly.
+        $bad = [];
+        foreach ($this->db->select("select c.relname, c.relrowsecurity and c.relforcerowsecurity as forced,
+                (select count(*) from pg_policy p where p.polrelid = c.oid) as policies,
+                exists (select 1 from aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a
+                         where a.grantee = 0 or a.grantee in (select oid from pg_roles where rolname in (?, ?))) as granted,
+                pp.relname as parent
+              from pg_inherits i join pg_class c on c.oid = i.inhrelid join pg_class pp on pp.oid = i.inhparent
+              join pg_namespace n on n.oid = c.relnamespace where n.nspname = current_schema() and c.relkind in ('r', 'p')", [$role, RlsPolicies::ADMIN_ROLE]) as $r) {
+            if (in_array((string) $r->parent, RlsTables::TENANT, true) && (! (bool) $r->forced || (int) $r->policies > 0 || (bool) $r->granted)) {
+                $bad[] = (string) $r->relname;
+            }
+        }
+        if ($bad !== []) {
+            return self::check('rls_enabled', false, count($bad).' partition'.(count($bad) === 1 ? '' : 's').' open to direct access ('.implode(', ', array_slice($bad, 0, 5)).')');
+        }
 
         return self::check('rls_enabled', true, count(RlsTables::TENANT).' tables forced');
     }

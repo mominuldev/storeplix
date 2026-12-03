@@ -8,7 +8,6 @@ use App\Domain\Geo\BdGeo;
 use App\Domain\Orders\Models\Shipment;
 use App\Domain\Stores\Models\Store;
 use Carbon\CarbonImmutable;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Delivery & returns (PHASE-7-CONTRACT §6.4): courier shipments (provider ≠ manual) booked in range, excluding
@@ -50,7 +49,7 @@ final class DeliveryReport
         usort($couriers, fn (array $a, array $b) => [$b['parcels_count'], $a['provider']] <=> [$a['parcels_count'], $b['provider']]);
 
         // Return reasons over return requests created in range.
-        $reasons = DB::table('return_requests')->where('tenant_id', $store->tenant_id)->where('store_id', $store->id)
+        $reasons = ReportDb::table('return_requests')->where('tenant_id', $store->tenant_id)->where('store_id', $store->id)
             ->where('created_at', '>=', $range->startUtc())->where('created_at', '<', $range->endUtc())
             ->groupBy('reason')->selectRaw('reason, COUNT(*) AS c')->pluck('c', 'reason');
         $returns = (int) $reasons->sum();
@@ -139,7 +138,7 @@ final class DeliveryReport
     /** @return list<object> */
     private function parcels(Store $store, CarbonImmutable $start, CarbonImmutable $end): array
     {
-        return DB::table('shipments')
+        return ReportDb::table('shipments')
             ->join('orders', fn ($j) => $j->on('orders.id', '=', 'shipments.order_id')->on('orders.tenant_id', '=', 'shipments.tenant_id'))
             ->where('shipments.tenant_id', $store->tenant_id)->where('shipments.store_id', $store->id)
             ->where('shipments.provider', '<>', Shipment::MANUAL)
@@ -154,7 +153,7 @@ final class DeliveryReport
     /** Q49 COD held: collected COD of delivered courier shipments of the last 60 days, not settled. @return array<string, int> */
     private function codHeld(Store $store): array
     {
-        return DB::table('shipments')->where('tenant_id', $store->tenant_id)->where('store_id', $store->id)
+        return ReportDb::table('shipments')->where('tenant_id', $store->tenant_id)->where('store_id', $store->id)
             ->whereIn('status', self::DELIVERED)->whereNull('settled_at')->where('provider', '<>', Shipment::MANUAL)
             ->where('delivered_at', '>=', CarbonImmutable::now()->subDays(60))
             ->groupBy('provider')->selectRaw('provider, COALESCE(SUM(cod_collected_amount), 0) AS amount')
@@ -164,7 +163,7 @@ final class DeliveryReport
     /** Up to 5 parcels on the way back, oldest last event first. @return list<array<string, mixed>> */
     private function returning(Store $store): array
     {
-        $rows = DB::table('shipments')
+        $rows = ReportDb::table('shipments')
             ->join('orders', fn ($j) => $j->on('orders.id', '=', 'shipments.order_id')->on('orders.tenant_id', '=', 'shipments.tenant_id'))
             ->where('shipments.tenant_id', $store->tenant_id)->where('shipments.store_id', $store->id)
             ->where('shipments.provider', '<>', Shipment::MANUAL)
