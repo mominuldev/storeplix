@@ -180,6 +180,7 @@ And as `storeplix_app` without a tenant: `SELECT count(*) FROM orders;` must ret
 | Key | Value | Notes |
 |---|---|---|
 | `APP_ENV` | `production` | Turns on the production refusals below; `/api/v1/dev/*` routes are not registered |
+| `TRUSTED_PROXIES` | the load balancer / nginx networks | **Phase 9c:** `bootstrap/app.php` reads it with `env()` directly. If a release runs `php artisan config:cache` / `optimize`, it must be a real process environment variable (compose `environment:` / env file of the container), never only in a `.env` file, or proxies stop being trusted (wrong client IPs, per-IP limits on the proxy's address). Route caching is safe; config caching is not done by default (LOAD-TEST.md §3) |
 | `APP_KEY` | secret manager | Also signs payment return URLs (26 h) and document downloads: rotating it invalidates the ones in flight |
 | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE` | `pgsql`, … | `DB_SSLMODE` as the provider requires |
 | `DB_USERNAME` / `DB_PASSWORD` | `storeplix_app` / secret | §2.4 |

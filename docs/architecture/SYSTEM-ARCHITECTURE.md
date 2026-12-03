@@ -102,9 +102,10 @@ Config strictly via env; `packages/config` holds frontend env schemas (Zod) that
 
 ## 7. Scaling posture (ADR 0010)
 Stateless API and storefront containers behind Nginx/load balancer, horizontally scaled. Horizon workers
-scaled per queue (`default`, `webhooks`, `notifications`, `domains`, `media`). Postgres primary + read
-replica (Phase 9) with `read`/`write` connections. Redis single primary with persistence; separate
-logical DBs for cache vs queues. Storefront HTML cached at Cloudflare edge with short TTL + tag revalidation.
+scaled per queue (`default`, `webhooks`, `notifications`, `domains`, `media`). Postgres primary + an
+optional read replica (Phase 9c, ADR 0033) used only by explicit, allowlisted reads, never by Laravel `read`/`write`
+connections (they would lose the tenant setting). Redis single primary with persistence (`noeviction`); separate
+logical DBs for cache vs queues. The shared storefront ISR cache has its own Redis (`volatile-lru`, no persistence, ACL user `storefront` limited to `spsf:*` keys; STOREFRONT-ENGINE §5.1). Laravel config caching (`php artisan optimize`) is not yet safe: `bootstrap/app.php` reads `TRUSTED_PROXIES` with `env()` (Q428). Storefront HTML cached at Cloudflare edge with short TTL + tag revalidation.
 
 ## 8. Observability (decided in Phase 9a: PHASE-9A-CONTRACT, ADR 0031)
 - **Logs:** every API, worker, scheduler and storefront line is one JSON object on stdout with `request_id`
@@ -117,7 +118,9 @@ logical DBs for cache vs queues. Storefront HTML cached at Cloudflare edge with 
   tenant/store/request tags, release = git SHA; no tracing yet (OpenTelemetry later).
 - **Metrics:** in-house Prometheus text at `/api/v1/internal/metrics` (bearer token, internal Nginx listener only),
   counters shared through a dedicated Redis DB; labels from fixed sets (route name, status class, queue, provider,
-  component), never tenants. Prometheus (15 days), node/postgres/redis exporters, Alertmanager (email + webhook) and
+  component), never tenants. Phase 9c adds `storeplix_db_replica_up`, `storeplix_db_replica_lag_seconds`,
+  `storeplix_db_replica_fallbacks_total{reason}` (only when a replica is configured),
+  `storeplix_audit_partition_months_ahead` and `storeplix_audit_default_partition_rows`. Prometheus (15 days), node/postgres/redis exporters, Alertmanager (email + webhook) and
   Grafana dashboards run in the docker compose `observability` profile, ideally on their own VM.
 - **Health:** `GET /api/v1/health` (liveness), `GET /api/v1/health/ready` (DB write+read, Redis, queue, storage,
   Gotenberg; 200/503, names and outcomes only), storefront `GET /api/health`. `health:check` actively checks internal

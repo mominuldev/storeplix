@@ -335,6 +335,19 @@ DRILL-n, RTO < 1 h); audited one-tenant row recovery from a restored copy; read-
 drill drawer (Figma `2157:11252`); compose `backups` profile and CI `backup-restore` job; runbooks in `docs/deployment/`
 (README, DEPLOY, ROLLBACK, BACKUP-RESTORE, INCIDENT-RESPONSE, ALERTS) with a dry run; SECURITY T49 (S364–S377). Out:
 web-started restores (never), object lock, second region/DR, Redis backups, HA standby, automated drills (Q414).
+**9c** contract: `docs/development/PHASE-9C-CONTRACT.md` (**draft 2026-11-29; built and QA re-gated locally 2026-12-02, not merged, PO review pending**; branch
+`feat/phase-9c-scale-load`; openapi stays 1.29.0; ADR 0033; Q418–Q427 defaults in effect): explicit, allowlisted replica
+reads that keep the tenant setting and fall back to the primary; `audit_logs` partitioned by month with existing rows
+attached; storefront ISR cache on its own Redis; k6 load tests over 20 seeded shops with rate limits on; compose
+profiles `replica`, `storefront-cache` and `loadtest`; SECURITY T50 (S378–S387). No UI or API change. 9.3 stays open
+until a production-like staging run (Q424). Out: HA failover, PgBouncer, other partitioned tables (Q427).
+QA re-gate (`docs/reviews/phase-9c-qa.md`): local baseline runs (smoke, storefront 20 rps, checkout 10/min, mixed) 0 errors,
+API p95 93–148 ms, correctness checks pass; two-storefront cache checks pass; AC 3 pass locally, AC 1/2/5 not run by QA,
+AC 4 open (staging). Q428 (config caching off) and Q429 (merchant dashboard stays on the primary) added.
+Suites run locally 2026-12-03 (AC 5, sqlite only; Postgres/RLS jobs left to CI): API 1,991 pass / 152 skip, 58 fail only on
+the dev container (no GD: AI photos + demo media; `docs/` not mounted: SMS vectors), none in 9c code; storefront Vitest
+672/674 (2 skip), tsc + eslint clean; api-client 288/288; Pint clean; `node --test` load helpers 32/32; `k6 inspect` (2.4.0)
+on all four scripts ok. AC 1 and AC 2 still not run.
 | # | Task | Owner | AC |
 |---|---|---|---|
 | 9.1 | Observability: centralized logs, Sentry, metrics dashboards, alerts — ✅ Phase 9a merged to main 2026-11-29 (INFRA/API/WEB/SF/ADMIN; openapi 1.28.0); QA gate PASS (24/24 Playwright, docs/reviews/phase-9a-qa.md); open: Q388–Q391 defaults in effect, Postgres/RLS/race, Sentry DSN and Prometheus forced-fire checks not run locally | QA | Alert on 5xx rate, queue wait, DB CPU |

@@ -383,7 +383,14 @@ id PK · tenant_id null (null = platform action) · store_id null · actor_type 
 actor_id char(26) null · action varchar(64) (`product.updated`, `domain.verified`, `staff.role_changed`) ·
 subject_type varchar(64) · subject_id char(26) · changes jsonb (before/after, secrets redacted) · ip inet ·
 user_agent varchar(255) · request_id varchar(64) · created_at. IX(tenant_id, created_at DESC). IX(tenant_id, subject_type, subject_id).
-Partitioned by month (`PARTITION BY RANGE (created_at)`) from Phase 9.
+Phase 9c (PHASE-9C-CONTRACT §3, ADR 0033; Postgres only, sqlite keeps a plain table): `PARTITION BY RANGE (created_at)`,
+monthly in UTC, PK `(id, created_at)`. Older rows stay in `audit_logs_legacy`, attached as the first partition;
+`audit_logs_default` takes rows that fit no month. App and admin roles have no direct privileges on any partition, and
+RLS is forced on each with no policy: always query the parent. Partitions are never dropped automatically (Q420).
+`created_at` stays `timestamp(0)` (the parent is created `LIKE` the live table). Future months come from
+`audit:ensure-partitions` (daily, 3 months ahead) through the admin-only SECURITY DEFINER function
+`audit_logs_ensure_partitions(int)`; `audit_logs_partition_status()` reports state. Migration
+`2026_12_18_000100_partition_audit_logs` (atomic; see PHASE-9C-CONTRACT §3.2 as built for the measured lock window).
 
 ## 5.1 Phase 5a commerce tables (as built)
 Source: `apps/api/database/migrations/2026_05_01_000100` … `002100`; binding detail in PHASE-5-CONTRACT §2.
