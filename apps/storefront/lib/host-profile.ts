@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { isSuspendedConfigBody } from './suspended-config';
 import { validPixelId, type BrowserPixel } from './tracking-ids';
 

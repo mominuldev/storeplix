@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 
 /**
  * PLP / search URL state (PHASE-5-CONTRACT §5): `?page&sort&min&max&stock&q`. Prices in the URL are

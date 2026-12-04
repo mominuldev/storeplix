@@ -1,5 +1,5 @@
 import type { ComponentType, ReactNode } from 'react';
-import type { z } from 'zod';
+import type { z } from '@/lib/zod';
 import type { SocialLinks, StoreContact, StorefrontCommerce, StorefrontMedia } from '@storeplix/types';
 import type { RawStorefrontConfig } from '@/lib/storefront-api';
 import type { StorefrontNavigation } from '@/lib/storefront-schemas';

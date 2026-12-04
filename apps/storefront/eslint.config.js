@@ -19,4 +19,14 @@ export default [
       ],
     },
   },
+  {
+    // PHASE-9D P9DA-QA-1: import `z` from '@/lib/zod' (sets jitless before any schema is built; no CSP eval probe).
+    ignores: ['lib/zod.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { paths: [{ name: 'zod', message: "Import { z } from '@/lib/zod' (jitless, CSP-safe), not from 'zod'." }] },
+      ],
+    },
+  },
 ];

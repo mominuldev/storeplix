@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { z } from 'zod';
+import { z } from '@/lib/zod';
 import { readableInk, sanitizeHex } from '@/lib/sanitize';
 import { boolField, enumField, field, intField, isPlainObject, markFallback } from './schema-helpers';
 

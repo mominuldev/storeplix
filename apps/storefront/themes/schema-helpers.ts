@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from '@/lib/zod';
 import { sanitizeHex, sanitizeHref, sanitizeMediaId } from '@/lib/sanitize';
 import { cleanText } from '@/lib/text';
 import { FONT_NAMES, type FontFamilyName } from './fonts';

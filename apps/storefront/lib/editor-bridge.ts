@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import type { EditorToPreviewMessage, PreviewToEditorMessage } from '@storeplix/types';
 
 /**

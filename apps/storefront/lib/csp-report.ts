@@ -1,5 +1,5 @@
 import { CSP_LIMITS } from '@storeplix/types';
-import { z } from 'zod';
+import { z } from './zod';
 
 /**
  * `POST /api/csp-report` body checks (PHASE-9D §2.1, §2.5). Pure. The storefront only gates size, type and shape; the
