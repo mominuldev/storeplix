@@ -41,6 +41,9 @@ class RlsBypassArchTest extends TestCase
         '#^app/Domain/Backups/BackupsDb\.php$#',
         // S374: the "is this production?" check may use the platform role's login, for one pg_locks read (no table data).
         '#^app/Domain/Backups/Restore/RestoreConnection\.php$#',
+        // PHASE-9D §2.5: csp_violation_counts is a platform table with no app-role grant; flush / prune (scheduler only)
+        // write it on the platform connection. The request path (intake) only touches Redis.
+        '#^app/Domain/Security/Csp/CspCounter\.php$#',
     ];
 
     public function test_without_tenancy_and_the_admin_connection_are_used_only_in_allowlisted_places(): void

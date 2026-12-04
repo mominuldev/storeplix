@@ -48,6 +48,7 @@ class PosReadersTest extends TestCase
         'app/Domain/Reports/DeliveryReport.php' => 'shipments only (till sales have none)',
         'app/Domain/Reports/SalesReport.php' => 'district breakdown skips till sales',
         'app/Domain/Returns/ReturnService.php' => 'exchange orders refused for till sales',
+        'app/Domain/Security/Console/Pentest/PentestSeeder.php' => 'pentest:seed writes a fixed Dhaka address on manual (dashboard) orders, never till sales',
         'app/Domain/Shipping/Http/ShippingController.php' => 'shipping settings (no orders)',
         'app/Domain/Shipping/Models/PickupLocation.php' => 'pickup addresses (no orders)',
         'app/Domain/Shipping/Models/ShippingZoneArea.php' => 'zones (no orders)',

@@ -301,6 +301,11 @@ class BrokenStore implements ObservabilityStore
         throw new RuntimeException('down');
     }
 
+    public function incrementCapped(string $key, string $field, string $overflowField, int $maxFields, int $amount, int $ttl): string
+    {
+        throw new RuntimeException('down');
+    }
+
     public function hash(string $key): array
     {
         throw new RuntimeException('down');

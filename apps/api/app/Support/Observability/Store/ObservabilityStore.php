@@ -19,6 +19,13 @@ interface ObservabilityStore
      */
     public function increment(array $increments, array $ttls = []): void;
 
+    /**
+     * PHASE-9D §2.5: increments $field of hash $key by $amount, but a field that doesn't exist yet is only created while
+     * the hash has fewer than $maxFields fields — otherwise $overflowField is incremented instead (always allowed). Sets
+     * the TTL. Returns the field that was incremented.
+     */
+    public function incrementCapped(string $key, string $field, string $overflowField, int $maxFields, int $amount, int $ttl): string;
+
     /** @return array<string, string> */
     public function hash(string $key): array;
 

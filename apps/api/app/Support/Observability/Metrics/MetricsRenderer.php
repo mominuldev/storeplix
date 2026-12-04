@@ -35,6 +35,8 @@ final class MetricsRenderer
         $this->counter($out, MetricsRegistry::FAILED_JOBS, 'Queue jobs that failed for good, by queue.');
         $this->counter($out, MetricsRegistry::PROVIDER_CALLS, 'Outbound provider calls by provider and outcome (ok, error, timeout).');
         $this->histogram($out, MetricsRegistry::PROVIDER_DURATION, 'Outbound provider call duration in seconds.', Histogram::PROVIDER_BUCKETS);
+        $this->counter($out, MetricsRegistry::CSP_REPORTS, 'CSP violation reports counted, by app and disposition (PHASE-9D §2.5).');
+        $this->counter($out, MetricsRegistry::CSP_REPORTS_DROPPED, 'CSP violation reports not counted, by reason.');
         $this->gauges($out);
         $this->family($out, 'build_info', 'gauge', 'Build information.', [
             [['version' => (string) config('storeplix.version'), 'release' => (string) config('observability.release', 'dev')], 1],

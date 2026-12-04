@@ -75,7 +75,7 @@ final class RlsTables
 
     /** PHASE-8-2 S84: tables the app role has no privilege on at all (only the admin connection reads/writes them). */
     public const APP_REVOKED = ['tenant_daily_metrics', 'platform_daily_metrics', 'platform_sms_broadcasts', 'platform_sms_broadcast_recipients',
-        'incidents', 'incident_updates', 'health_samples']; // + PHASE-9A §11
+        'incidents', 'incident_updates', 'health_samples', 'csp_violation_counts']; // + PHASE-9A §11, PHASE-9D §2.5
 
     /**
      * PHASE-8-9B §3.1: platform tables whose `tenant_id` names the SUBJECT (the merchant a platform row is about), not an
@@ -108,5 +108,7 @@ final class RlsTables
         'incidents', 'incident_updates', 'health_samples', 'health_probes',
         // Phase 9b backups (PHASE-9B §12.3; 2026_12_17_000100–000300: app role SELECT, INSERT only — rows are immutable)
         'backup_runs', 'restore_drills', 'backup_status_reports',
+        // Phase 9d-A CSP report groups (PHASE-9D §2.5; 2026_12_20_000100: no app-role grant, scheduler writes them)
+        'csp_violation_counts',
     ];
 }

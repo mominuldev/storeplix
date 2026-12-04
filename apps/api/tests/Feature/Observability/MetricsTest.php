@@ -31,7 +31,7 @@ class MetricsTest extends TestCase
 
     private const TOKEN = 'metrics-token-0123456789abcdef0123456789';
 
-    private const ALLOWED_LABELS = ['route', 'method', 'status_class', 'le', 'queue', 'provider', 'outcome', 'component', 'kind', 'status', 'rule', 'version', 'release', 'reason']; // + PHASE-9C §2.3 replica fallback reason (fixed list)
+    private const ALLOWED_LABELS = ['route', 'method', 'status_class', 'le', 'queue', 'provider', 'outcome', 'component', 'kind', 'status', 'rule', 'version', 'release', 'reason', 'app', 'disposition']; // + PHASE-9C §2.3 replica fallback reason (fixed list); PHASE-9D §2.5 CSP app / disposition (fixed sets)
 
     private function scrape(?string $token = self::TOKEN): TestResponse
     {
@@ -174,6 +174,11 @@ class MetricsTest extends TestCase
         $this->app->instance(ObservabilityStore::class, new class implements ObservabilityStore
         {
             public function increment(array $increments, array $ttls = []): void
+            {
+                throw new \RuntimeException('redis down');
+            }
+
+            public function incrementCapped(string $key, string $field, string $overflowField, int $maxFields, int $amount, int $ttl): string
             {
                 throw new \RuntimeException('redis down');
             }

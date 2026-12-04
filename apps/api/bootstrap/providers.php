@@ -11,6 +11,7 @@ use App\Domain\LoadTest\LoadTestServiceProvider;
 use App\Domain\Marketing\MarketingServiceProvider;
 use App\Domain\Orders\CommerceServiceProvider;
 use App\Domain\Payments\GatewaysServiceProvider;
+use App\Domain\Security\SecurityServiceProvider;
 use App\Domain\Sms\SmsServiceProvider;
 use App\Domain\Stores\StoresServiceProvider;
 use App\Domain\Tenancy\TenancyServiceProvider;
@@ -32,4 +33,5 @@ return [
     WebhooksServiceProvider::class,
     MarketingServiceProvider::class,
     LoadTestServiceProvider::class,
+    SecurityServiceProvider::class,
 ];

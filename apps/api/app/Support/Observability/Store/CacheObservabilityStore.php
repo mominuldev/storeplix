@@ -36,6 +36,16 @@ final class CacheObservabilityStore implements ObservabilityStore
         }
     }
 
+    public function incrementCapped(string $key, string $field, string $overflowField, int $maxFields, int $amount, int $ttl): string
+    {
+        $hash = $this->hash($key);
+        $target = array_key_exists($field, $hash) || count($hash) < $maxFields ? $field : $overflowField;
+        $hash[$target] = (string) ((int) ($hash[$target] ?? '0') + $amount);
+        $this->cache->put(self::PREFIX.$key, $hash, $ttl);
+
+        return $target;
+    }
+
     public function hash(string $key): array
     {
         $value = $this->cache->get(self::PREFIX.$key);

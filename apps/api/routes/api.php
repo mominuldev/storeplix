@@ -407,6 +407,8 @@ Route::prefix('v1')->group(function (): void {
     // Phase 8.9d part B (PHASE-8-9D-CONTRACT §10–§11): AI generations, AI credits (merchant + admin) and the signed AI photo
     // download (own groups).
     require __DIR__.'/ai.php';
+    // Phase 9d part A (PHASE-9D-CONTRACT §2.5, §5.1): CSP violation report intake (SPAs public, storefront keyed).
+    require __DIR__.'/security.php';
 
     // --- Public storefront API (server-to-server; tenant from validated X-Storefront-Host) ---
     Route::prefix('storefront')->middleware(['storefront', 'throttle:storefront'])->group(function (): void {

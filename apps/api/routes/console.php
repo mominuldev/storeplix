@@ -128,3 +128,8 @@ Schedule::command('backups:prune')->dailyAt('04:05')->timezone('UTC')->withoutOv
 
 // Phase 9c (PHASE-9C §3.2): audit_logs monthly partitions, 3 months ahead, through the owner's definer function.
 Schedule::command('audit:ensure-partitions --months=3')->dailyAt('02:50')->timezone('UTC')->withoutOverlapping()->onOneServer();
+
+// Phase 9d-A (PHASE-9D §2.5): CSP report groups from Redis into csp_violation_counts every 5 minutes (the last 3 UTC
+// hours, totals set, idempotent); rows older than 30 days pruned daily.
+Schedule::command('security:flush-csp-reports')->everyFiveMinutes()->withoutOverlapping()->onOneServer();
+Schedule::command('security:prune-csp-reports')->dailyAt('04:15')->timezone('UTC')->withoutOverlapping()->onOneServer();

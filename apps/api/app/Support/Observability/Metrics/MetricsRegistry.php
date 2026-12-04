@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Support\Observability\Metrics;
 
+use App\Domain\Security\Csp\CspCatalog;
 use App\Domain\Tenancy\Support\ReplicaDb;
 use App\Support\Observability\Keys;
 use App\Support\Observability\Store\ObservabilityStore;
@@ -31,6 +32,12 @@ final class MetricsRegistry
 
     /** PHASE-9C §2.3: reads sent to the primary although a replica is configured, by reason (ReplicaDb::REASONS). */
     public const REPLICA_FALLBACKS = 'db_replica_fallbacks_total';
+
+    /** PHASE-9D §2.5: CSP reports counted, by app and disposition (fixed sets). */
+    public const CSP_REPORTS = 'csp_reports_total';
+
+    /** PHASE-9D §2.5: CSP reports not counted, by reason (CspCatalog::DROP_REASONS). */
+    public const CSP_REPORTS_DROPPED = 'csp_reports_dropped_total';
 
     public const OUTCOMES = ['ok', 'error', 'timeout'];
 
@@ -92,6 +99,29 @@ final class MetricsRegistry
     {
         $reason = in_array($reason, ReplicaDb::REASONS, true) ? $reason : 'other';
         $this->write([[Keys::metric(self::REPLICA_FALLBACKS), self::labels(['reason' => $reason]), 1]]);
+    }
+
+    /** PHASE-9D §2.5: @param array<string, int> $counts "app|disposition" → reports counted */
+    public function recordCspReports(array $counts): void
+    {
+        $ops = [];
+        foreach ($counts as $key => $n) {
+            [$app, $disposition] = array_pad(explode('|', (string) $key, 2), 2, '');
+            if (in_array($app, CspCatalog::APPS, true) && in_array($disposition, CspCatalog::DISPOSITIONS, true) && $n > 0) {
+                $ops[] = [Keys::metric(self::CSP_REPORTS), self::labels(['app' => $app, 'disposition' => $disposition]), $n];
+            }
+        }
+        if ($ops !== []) {
+            $this->write($ops);
+        }
+    }
+
+    public function recordCspDropped(string $reason, int $n = 1): void
+    {
+        $reason = in_array($reason, CspCatalog::DROP_REASONS, true) ? $reason : 'unparseable';
+        if ($n > 0) {
+            $this->write([[Keys::metric(self::CSP_REPORTS_DROPPED), self::labels(['reason' => $reason]), $n]]);
+        }
     }
 
     /** @param array<string, string> $labels */

@@ -549,7 +549,8 @@ class ImpersonationTest extends TestCase
             return false;
         }
 
-        return ! in_array($route->getName(), ['auth.logout', 'auth.impersonation.store', 'auth.impersonation.destroy'], true);
+        // csp-reports.store (PHASE-9D §2.5): public and sessionless (no auth, no tenant, no DB write; Redis counts only).
+        return ! in_array($route->getName(), ['auth.logout', 'auth.impersonation.store', 'auth.impersonation.destroy', 'csp-reports.store'], true);
     }
 
     private function param(RouteObject $route, string $name, Store $store): string
