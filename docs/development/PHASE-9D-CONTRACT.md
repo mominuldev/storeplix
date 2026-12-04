@@ -97,6 +97,12 @@ form-action 'self' {gateways}; frame-ancestors <framingPolicy() as today>; upgra
 - Coming soon, preview and suspended pages get the same policy. JSON-LD stays `type="application/ld+json"` (not executed).
 - `Content-Security-Policy-Report-Only` in `report-only` mode, `Content-Security-Policy` in `enforce`; in report-only the
   existing enforced `frame-ancestors` header is still sent (two headers).
+  **Amended (SF build, 2026-12-04):** Next copies proxy response headers onto the rendered request and reads
+  `content-security-policy` before `-report-only`, so a framing-only enforced header hid the nonce. In report-only the
+  enforced header is therefore `frame-ancestors …; script-src-attr 'nonce-{n}'` (only side effect: inline event-handler
+  attributes are blocked; none are used). `upgrade-insecure-requests` is omitted from the report-only header (ignored
+  there) and on `*.localhost`. Verified: `{frames}` = `'none'`, `{gateways}` = none (gateway hand-off is a redirect after
+  a Server Action), so `frame-src 'none'; form-action 'self'`.
 - Every first-party `<Script>`/inline script gets the nonce from `headers()`; the tracking loaders (no inline script, P89D-8)
   need none. A static test fails on any `dangerouslySetInnerHTML` or inline `<script>` without `nonce`.
 - **Route `POST /api/csp-report`** (SF): accepts `application/csp-report`, `application/reports+json`, `application/json`,

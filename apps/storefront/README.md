@@ -47,6 +47,10 @@ curl -X POST http://demo.localhost:3010/api/revalidate \
 | `STOREFRONT_CACHE_REDIS_URL` | Phase 9c: shared ISR/data cache Redis (`redis://storefront:password@redis-cache:6379/0`; ACL user `storefront`, the `default` user is off). Empty = Next's default per-process cache. Read when `next start` loads its config; never used by `next build` |
 | `STOREFRONT_CACHE_MAX_TTL` | Cap on a cache entry's TTL in seconds (default 86400, clamped 60–604800) |
 | `STOREFRONT_BUILD_ID` | Optional build id (e.g. the git sha) when replicas of one release are built separately; otherwise ship one `.next` output to every replica |
+| `CSP_MODE_STOREFRONT` | Phase 9d: `off` \| `report-only` (default) \| `enforce`. Per-request nonce CSP from `proxy.ts` + `lib/csp.ts`; `frame-ancestors` stays enforced in every mode |
+| `CSP_REPORT_SAMPLE_RATE` | Share of responses (0–1, default 0.1) that carry `report-uri`/`report-to` → `POST /api/csp-report` → API `POST /storefront/csp-reports` |
+| `HSTS_ENABLED` | `true` only on staging/production over HTTPS (forwarded proto counts only with `TRUSTED_PROXY`); never on `*.localhost` |
+| `PLATFORM_DOMAIN` | Platform shop domain: `*.PLATFORM_DOMAIN` gets HSTS 1 year + includeSubDomains, other (custom) hosts 90 days |
 
 ## How it works
 

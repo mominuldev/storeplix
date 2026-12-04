@@ -35,9 +35,13 @@ footer{font-size:14px;line-height:20px;color:${colors.text.muted}}
 @media (min-width:640px){section{padding:48px}h1{font-size:40px;line-height:48px}}
 `.trim();
 
-/** The full static document. Nothing request- or shop-specific goes in (no escaping needed, nothing to leak). */
-export function unavailableHtml(): string {
+/**
+ * The full document. Nothing shop-specific goes in (nothing to leak). The only per-request value is the CSP nonce
+ * (PHASE-9D §2.1) on the `<style>` element; it is base64 from `lib/csp.ts`, and anything else is dropped.
+ */
+export function unavailableHtml(nonce?: string): string {
   const c = UNAVAILABLE_COPY;
+  const nonceAttr = nonce && /^[A-Za-z0-9+/]{16,64}={0,2}$/.test(nonce) ? ` nonce="${nonce}"` : '';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -46,7 +50,7 @@ export function unavailableHtml(): string {
 <meta name="robots" content="noindex, nofollow">
 <title>${c.title}</title>
 <link rel="icon" href="/platform/storeplix-favicon.svg">
-<style>${css}</style>
+<style${nonceAttr}>${css}</style>
 </head>
 <body>
 <main style="display:contents">

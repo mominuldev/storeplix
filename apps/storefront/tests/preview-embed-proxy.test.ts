@@ -52,25 +52,27 @@ describe('proxy: embedded preview (?preview=…&embed=1)', () => {
 
 describe('proxy: framing headers', () => {
   afterEach(() => vi.unstubAllEnvs());
+  // Phase 9d: in report-only mode the enforced header is the framing policy + `script-src-attr 'nonce-…'` (lib/csp.ts).
+  const framing = (res: Response) => res.headers.get('content-security-policy')?.split('; ')[0];
 
   it("live pages: frame-ancestors 'none' + X-Frame-Options DENY", () => {
     vi.stubEnv('STOREFRONT_EDITOR_ORIGINS', 'http://localhost:5183');
     const res = run('/');
-    expect(res.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+    expect(framing(res)).toBe("frame-ancestors 'none'");
     expect(res.headers.get('x-frame-options')).toBe('DENY');
   });
 
   it('with a preview cookie: only the exact editor origins may frame', () => {
     vi.stubEnv('STOREFRONT_EDITOR_ORIGINS', 'http://localhost:5183,https://app.storeplix.com');
     const res = run('/', { cookie: `${PREVIEW_COOKIE}=tok` });
-    expect(res.headers.get('content-security-policy')).toBe("frame-ancestors 'self' http://localhost:5183 https://app.storeplix.com");
+    expect(framing(res)).toBe("frame-ancestors 'self' http://localhost:5183 https://app.storeplix.com");
     expect(res.headers.get('x-frame-options')).toBeNull();
   });
 
   it('empty STOREFRONT_EDITOR_ORIGINS fails closed even with a preview cookie', () => {
     vi.stubEnv('STOREFRONT_EDITOR_ORIGINS', '');
     const res = run('/', { cookie: `${PREVIEW_COOKIE}=tok` });
-    expect(res.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+    expect(framing(res)).toBe("frame-ancestors 'none'");
     expect(res.headers.get('x-frame-options')).toBe('DENY');
     expect(framingPolicy(true, [])).toBe("frame-ancestors 'none'");
   });
