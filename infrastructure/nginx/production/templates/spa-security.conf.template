@@ -31,6 +31,13 @@ map $sp_spa_app $sp_spa_policy {
     admin    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: ${SPA_MEDIA_ORIGINS}; connect-src 'self' ${SPA_SENTRY_ORIGINS}; frame-src 'none'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self' ${SPA_BILLING_FORM_ORIGINS}; frame-ancestors 'none'; upgrade-insecure-requests; report-uri /api/v1/csp-reports?app=admin; report-to csp";
 }
 
+# Report-only value (P9DA-QA-3): the same policy without `upgrade-insecure-requests`, which browsers ignore (and warn
+# about on every load) when it arrives in a report-only header.
+map $sp_spa_policy $sp_spa_policy_report_only {
+    "~^(?<sp_ro_head>.*) upgrade-insecure-requests;(?<sp_ro_tail>.*)$"    "$sp_ro_head$sp_ro_tail";
+    default                                                                 $sp_spa_policy;
+}
+
 # API answers proxied through the SPA host (/api, /sanctum) carry Laravel's own CSP; never add a second one.
 map "$upstream_http_content_security_policy$upstream_http_content_security_policy_report_only" $sp_spa_upstream_csp {
     ""      no;
@@ -43,7 +50,7 @@ map "$sp_spa_upstream_csp:$sp_spa_csp_mode" $sp_spa_csp {
 }
 
 map "$sp_spa_upstream_csp:$sp_spa_csp_mode" $sp_spa_csp_report_only {
-    "no:report-only"    $sp_spa_policy;
+    "no:report-only"    $sp_spa_policy_report_only;
     default             "";
 }
 

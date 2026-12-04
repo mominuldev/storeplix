@@ -247,7 +247,9 @@ def main():
                "reporting-endpoints": None}
         enf = lambda pol, rep: {"content-security-policy": pol, "content-security-policy-report-only": None,  # noqa: E731
                                 "reporting-endpoints": rep}
-        ro = lambda pol, rep: {"content-security-policy": None, "content-security-policy-report-only": pol,  # noqa: E731
+        # P9DA-QA-3: the report-only value drops `upgrade-insecure-requests` (ignored there, warns in the console).
+        ro = lambda pol, rep: {"content-security-policy": None,  # noqa: E731
+                               "content-security-policy-report-only": pol.replace(" upgrade-insecure-requests;", ""),
                                "reporting-endpoints": rep}
         a_ = prod["a"]
         check("A merchant enforce + HSTS: /", a_, "app.storeplix.test", "/", status=200,
