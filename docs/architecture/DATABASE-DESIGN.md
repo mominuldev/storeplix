@@ -391,6 +391,11 @@ RLS is forced on each with no policy: always query the parent. Partitions are ne
 `audit:ensure-partitions` (daily, 3 months ahead) through the admin-only SECURITY DEFINER function
 `audit_logs_ensure_partitions(int)`; `audit_logs_partition_status()` reports state. Migration
 `2026_12_18_000100_partition_audit_logs` (atomic; see PHASE-9C-CONTRACT §3.2 as built for the measured lock window).
+Phase 9d-B (PHASE-9D-CONTRACT §4, ADR 0034): columns `request_id varchar(64)`, `chain_key varchar(26)` (tenant id at seal
+time or `platform`), `chain_seq bigint`, `prev_hash char(64)`, `row_hash char(64)`, `hash_version smallint`,
+`sealed_at timestamptz`, all nullable (rows before the cutover stay unchained). `audit_logs_seal(int)` (definer, admin-only)
+fills them per chain; trigger `audit_logs_guard` rejects DELETE and every UPDATE except the sealer's and the tenant FK's
+SET NULL; `storeplix_admin` has SELECT, INSERT only. Canonical form v1 excludes `tenant_id`. Chain tables: §5.19.
 
 ## 5.1 Phase 5a commerce tables (as built)
 Source: `apps/api/database/migrations/2026_05_01_000100` … `002100`; binding detail in PHASE-5-CONTRACT §2.
@@ -1624,3 +1629,12 @@ All tenant-owned, same conventions. Designed now so core tables don't need break
   app-level + composite FKs. Every new table with `tenant_id` enables forced RLS in its own create migration and is
   added to `RlsTables::TENANT` in the same change; migrations run as `storeplix_owner` (`--database=pgsql_owner`).
 - Tenant export/deletion: all tenant data reachable via `tenant_id`; hard delete job deletes in FK order after 30-day grace.
+
+## 5.19 Phase 9d security tables (platform `[P]`, no RLS, admin/owner only; PHASE-9D §4.1)
+`audit_chain_heads` (chain_key PK, seq, hash, sealed_through_created_at) · `audit_chain_checkpoints` (U(chain_key, seq)) ·
+`audit_chain_anchors` (U(anchor_date), anchor_hash, object_path) · `audit_chain_settings` (single row, cutover_at) ·
+`audit_chain_verifications` (VER-n, scope, status, rows_total/rows_checked, breaks jsonb ≤ 20; one queued/running) ·
+`csp_violation_counts` (U(hour_start, app, disposition, directive, blocked, page), count; 30 days) ·
+`dependency_audit_runs` (U(source_run_id), ecosystems/counts jsonb) · `dependency_advisories` (U(ecosystem, package,
+advisory_id), severity, status open/ignored, first_seen/last_seen/resolved_at) · `security_findings` (U(ref) `PT-n`,
+severity, status, retest, owner, due_on, accepted_until, version) · `security_finding_events` (append-only history).

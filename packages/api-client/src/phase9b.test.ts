@@ -36,7 +36,7 @@ describe('PHASE-9B constants', () => {
 
   it('three backup rules appended after the 9a rules', () => {
     expect(BACKUP_ALERT_RULE_KEYS).toEqual(['backup_stale', 'wal_archive_stale', 'restore_drill_overdue']);
-    expect(ALERT_RULE_KEYS.slice(7)).toEqual(BACKUP_ALERT_RULE_KEYS);
+    expect(ALERT_RULE_KEYS.slice(7, 10)).toEqual(BACKUP_ALERT_RULE_KEYS);
   });
 
   it('run kinds and the twelve drill checks', () => {

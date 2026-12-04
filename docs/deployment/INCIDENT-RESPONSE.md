@@ -3,8 +3,8 @@
 How we run an incident, from the first alert to the review. Tools: super admin → **Integration health → Incidents**
 (record and timeline), [ALERTS.md](ALERTS.md) (what to check per alert), [ROLLBACK.md](ROLLBACK.md) and
 [BACKUP-RESTORE.md](BACKUP-RESTORE.md) (what to do). Security incidents (suspected breach, leaked secret, abuse)
-follow the same steps plus the security playbook that Phase 9d adds (`docs/deployment/SECURITY-INCIDENT.md`, later);
-until then: rotate the exposed secret first, then page the platform lead.
+follow the same steps plus [SECURITY-INCIDENT.md](SECURITY-INCIDENT.md) (Phase 9d; contain first, then preserve
+evidence; rotate an exposed secret before anything else).
 
 ## 1. Severities
 

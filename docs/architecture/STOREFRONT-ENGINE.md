@@ -188,6 +188,15 @@ per-process cache is used. `next.config.ts` is a function of the Next phase: the
   invalidation returns 503. Responses with `no-store` or `set-cookie` are never stored. Optimised images
   (`images.customCacheHandler`) stay in each replica's local cache.
 
+### 5.2 Content Security Policy (Phase 9d, PHASE-9D-CONTRACT §2.1, ADR 0034)
+`proxy.ts` builds a per-request nonce policy (`lib/csp.ts`): `script-src 'self' 'nonce-…'` plus only the tracking hosts of
+the store's active pixels (from the cached host profile the proxy already fetches for suspension), no `unsafe-inline`,
+`unsafe-eval` (production) or `strict-dynamic`. Pages are already rendered per request (host from `headers()`), so the
+nonce costs no static optimisation, and the shared cache (§5.1) holds API data, never nonce-bearing HTML. Mode from
+`CSP_MODE_STOREFRONT` (`report-only` until 14 clean days, then `enforce`); report directives on a 10 % sample to the
+same-origin route `/api/csp-report`, which forwards to the API. The framing policy (preview cookie → editor origins
+only) is unchanged and always enforced. HSTS: platform hosts 1 year + includeSubDomains, custom domains 90 days.
+
 ## 6. SEO
 - `generateMetadata` per route: title template `%s · {store.name}`, description, canonical = `StorefrontConfig.store.primary_host`
   (`store_domains.is_primary`) + path. Phase 6 (PHASE-6-CONTRACT P6-15): the API sets `store.redirect_host` (the primary) for

@@ -11,6 +11,7 @@ on-call channel, and fix the runbook afterwards (PR to this folder).
 |---|---|
 | **[ALERTS.md](ALERTS.md)** | An alert mail or an alert-opened incident arrived: one playbook per alert (meaning, check, do, escalate) |
 | **[INCIDENT-RESPONSE.md](INCIDENT-RESPONSE.md)** | Running an incident: severities, roles, super-admin workflow, roll back vs fix forward, review template |
+| **[SECURITY-INCIDENT.md](SECURITY-INCIDENT.md)** | Security incidents (Phase 9d, skeleton): leaks, cross-tenant exposure, broken audit chain, secret rotation, vulnerability reports, change log |
 | **[DEPLOY.md](DEPLOY.md)** | Releasing a tag to production (45 min) |
 | **[ROLLBACK.md](ROLLBACK.md)** | A release, migration, RLS or config change went wrong (decision table) |
 | **[BACKUP-RESTORE.md](BACKUP-RESTORE.md)** | Backups setup and daily check, **full PITR restore (< 1 h)**, monthly restore drill, one merchant's rows, Redis or media lost |

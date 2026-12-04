@@ -1753,6 +1753,12 @@ export interface AdminAuditEntry {
   subject: { type: string; id: string } | null;
   reason: string | null; ip: string | null; user_agent: string | null;
   meta: Record<string, unknown> | null; impersonation_id: string | null; created_at: string;
+  /** Phase 9d-B (PHASE-9D P9D-27): the 9a request id of the request that wrote the row; null for older rows and system jobs. */
+  request_id: string | null;
+  /** Phase 9d-B (P9D-15): hash-chain state of this row. */
+  chain: AuditChainState;
+  /** Phase 9d-B (P9D-21): before/after derived from `meta.diff` and legacy `from`/`to` / `changed` keys; [] when none. */
+  changes: AuditChange[];
 }
 export interface CursorMeta { next_cursor: string | null; prev_cursor: string | null; per_page: number }
 
@@ -5868,10 +5874,13 @@ export function healthStatusLine(summary: Pick<HealthSummary, 'overall_status' |
 export type AlertRuleKey =
   | 'api_5xx_rate' | 'api_p95_latency' | 'queue_wait' | 'db_cpu' | 'redis_memory' | 'scheduler_heartbeat' | 'provider_down'
   /** Phase 9b (PHASE-9B §6), component `backups`. */
-  | 'backup_stale' | 'wal_archive_stale' | 'restore_drill_overdue';
+  | 'backup_stale' | 'wal_archive_stale' | 'restore_drill_overdue'
+  /** Phase 9d-B (PHASE-9D P9D-23): `audit_chain_broken` sev1 on `postgres`, `audit_seal_stale` sev2 on `scheduler`. */
+  | 'audit_chain_broken' | 'audit_seal_stale';
 export const ALERT_RULE_KEYS: readonly AlertRuleKey[] = [
   'api_5xx_rate', 'api_p95_latency', 'queue_wait', 'db_cpu', 'redis_memory', 'scheduler_heartbeat', 'provider_down',
   'backup_stale', 'wal_archive_stale', 'restore_drill_overdue',
+  'audit_chain_broken', 'audit_seal_stale',
 ];
 /** Phase 9b: the three backup rules (all on component `backups`; `no_data` while backups are not monitored). */
 export const BACKUP_ALERT_RULE_KEYS: readonly AlertRuleKey[] = ['backup_stale', 'wal_archive_stale', 'restore_drill_overdue'];
@@ -6450,4 +6459,242 @@ export function formatBackupBytes(bytes: number | null | undefined): string {
     i++;
   }
   return i === 0 ? `${sign}${v} B` : `${sign}${v.toFixed(1)} ${units[i]}`;
+}
+
+// =====================================================================================================================
+// Phase 9d — security hardening (PHASE-9D-CONTRACT.md, ADR 0034; openapi 1.30.0). Figma `2167:11865`, `39:16118`.
+// =====================================================================================================================
+
+// ----- CSP (9d-A §2, P9D-4, P9D-5) -----
+export type CspMode = 'off' | 'report-only' | 'enforce';
+/** The app a report came from (the API itself sends no report directives). */
+export type CspApp = 'storefront' | 'merchant' | 'admin';
+export const CSP_APPS: readonly CspApp[] = ['storefront', 'merchant', 'admin'];
+export type CspDisposition = 'enforce' | 'report';
+/** Effective directives kept by the intake; anything else is stored as `other`. */
+export const CSP_DIRECTIVES = [
+  'default-src', 'script-src', 'script-src-elem', 'script-src-attr', 'style-src', 'style-src-elem', 'style-src-attr',
+  'img-src', 'font-src', 'connect-src', 'media-src', 'frame-src', 'child-src', 'worker-src', 'manifest-src', 'object-src',
+  'base-uri', 'form-action', 'frame-ancestors', 'require-trusted-types-for', 'trusted-types', 'other',
+] as const;
+export type CspDirective = (typeof CSP_DIRECTIVES)[number];
+/** Figma class pill: Extensions / Content / Review / Investigate (§2.5). */
+export type CspViolationClass = 'extension' | 'content' | 'review' | 'investigate';
+export const CSP_VIOLATION_CLASS_LABELS: Record<CspViolationClass, string> = {
+  extension: 'Extensions', content: 'Content', review: 'Review', investigate: 'Investigate',
+};
+export type CspRange = '24h' | '7d' | '30d';
+/** Normalised blocked value: a keyword or `scheme://host[:port]`. */
+export const CSP_BLOCKED_KEYWORDS = ['inline', 'eval', 'wasm-eval', 'data', 'blob', 'self', 'extension', 'trusted-types-sink', 'other'] as const;
+export const CSP_LIMITS = { bodyMaxBytes: 16384, reportsPerBody: 20, fieldsPerHour: 1000, retentionDays: 30, blockedMax: 270, pageMax: 120 } as const;
+export interface CspBlockedOrigin { origin: string; count: number }
+/** One group of the CSP violations table (`2169:13004`), grouped by directive + app over the range. */
+export interface CspViolationGroup {
+  directive: CspDirective; app: CspApp; disposition: CspDisposition;
+  reports: number;
+  /** distinct page templates (never real URLs) */
+  pages: number;
+  last_seen_at: string;
+  classification: CspViolationClass;
+  /** at most 3, count desc */
+  top_blocked_origins: CspBlockedOrigin[];
+}
+export interface CspViolationFilters { range?: CspRange; app?: CspApp; class?: CspViolationClass }
+
+// ----- Dependency audit (§3, P9D-8, P9D-24) -----
+export type DependencyEcosystem = 'composer' | 'pnpm';
+export type AdvisorySeverity = 'critical' | 'high' | 'moderate' | 'low';
+export const ADVISORY_SEVERITIES: readonly AdvisorySeverity[] = ['critical', 'high', 'moderate', 'low'];
+export type SeverityCounts = Record<AdvisorySeverity, number>;
+export interface DependencyEcosystemSummary {
+  key: DependencyEcosystem; packages: number; counts: SeverityCounts; result: 'passed' | 'failed'; duration_seconds: number | null;
+}
+export interface DependencyAuditPolicy {
+  /** CI fails on these severities in production dependencies ('critical','high'); dev: 'critical'. */
+  fail_on_prod: AdvisorySeverity[]; fail_on_dev: AdvisorySeverity[];
+  exception_max_days: number; exceptions_file: string;
+}
+export interface DependencyAuditSummary {
+  /** false until the first report was pulled ("No dependency audit yet" `2167:12328`) */
+  configured: boolean;
+  last_run_at: string | null; commit_sha: string | null;
+  /** older than 36 h (banner `2167:12344`) */
+  stale: boolean;
+  result: 'passed' | 'failed' | null;
+  counts: SeverityCounts;
+  ecosystems: DependencyEcosystemSummary[];
+  ignored_count: number; next_ignore_expiry: string | null;
+  policy: DependencyAuditPolicy;
+}
+export type AdvisoryStatus = 'open' | 'ignored';
+export interface DependencyAdvisory {
+  id: string; ecosystem: DependencyEcosystem; package: string;
+  /** apps that ship the package, e.g. ['api'] or ['storefront','merchant-dashboard'] */
+  apps: string[]; dev_only: boolean;
+  advisory_id: string; title: string; severity: AdvisorySeverity;
+  installed_version: string; fixed_version: string | null;
+  first_seen_at: string; status: AdvisoryStatus;
+  ignored_until: string | null; ignore_reason: string | null; linked_pr: string | null;
+}
+export interface DependencyAdvisoryFilters { severity?: AdvisorySeverity; status?: AdvisoryStatus; cursor?: string; per_page?: number }
+/**
+ * `dependency-audit.json` written by `.github/workflows/security-scheduled.yml` and pulled by the API
+ * (`security:pull-dependency-audit`, P9D-24). Machine contract between INFRA and API; ≤ 5 MB.
+ */
+export interface DependencyAuditReport {
+  schema: 'storeplix.dependency-audit.v1';
+  run_id: string; commit_sha: string; started_at: string; finished_at: string;
+  ecosystems: Array<{
+    key: DependencyEcosystem; packages: number; result: 'passed' | 'failed'; duration_seconds: number;
+    advisories: Array<{
+      advisory_id: string; package: string; title: string; severity: AdvisorySeverity;
+      installed_version: string; fixed_version: string | null; dev_only: boolean; apps: string[];
+    }>;
+  }>;
+  exceptions: Array<{ advisory_id: string; package: string; reason: string; owner: string; expires_on: string }>;
+}
+
+// ----- Pentest findings (§6, P9D-12 – P9D-14, P9D-25) -----
+export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+export const FINDING_SEVERITIES: readonly FindingSeverity[] = ['critical', 'high', 'medium', 'low', 'info'];
+export type FindingStatus = 'open' | 'fixing' | 'fixed' | 'accepted_risk';
+export const FINDING_STATUSES: readonly FindingStatus[] = ['open', 'fixing', 'fixed', 'accepted_risk'];
+export const FINDING_STATUS_LABELS: Record<FindingStatus, string> = {
+  open: 'Open', fixing: 'Fixing', fixed: 'Fixed', accepted_risk: 'Accepted risk',
+};
+export type FindingRetestStatus = 'pending' | 'passed' | 'failed' | 'not_needed';
+/** P9D-14 fix deadlines in days from `found_on` (default due date in the drawer); null = no deadline. */
+export const FINDING_SLA_DAYS: Record<FindingSeverity, number | null> = { critical: 3, high: 7, medium: 30, low: 90, info: null };
+export const FINDING_LIMITS = { noteMin: 10, noteMax: 2000, acceptedMaxDays: 90, linkedFixMax: 200 } as const;
+export interface FindingRetest { status: FindingRetestStatus; at: string | null; by: string | null }
+export type FindingEventKind = 'imported' | 'status' | 'owner' | 'due' | 'retest' | 'note';
+export interface FindingEvent {
+  kind: FindingEventKind; from: string | null; to: string | null; note: string | null;
+  actor: { id: string; name: string } | null; at: string;
+}
+export interface SecurityFindingSummary {
+  id: string;
+  /** PT-n */
+  ref: string; title: string; area: string; severity: FindingSeverity;
+  owner: { id: string; name: string } | null;
+  due_on: string | null; overdue: boolean;
+  status: FindingStatus; retest: FindingRetest;
+}
+export interface SecurityFinding extends SecurityFindingSummary {
+  pentest_label: string; cvss: number | null; found_on: string;
+  /** "report §4.2" style reference; the vendor PDF is never uploaded */
+  report_ref: string; description: string;
+  linked_fix: string | null; accepted_until: string | null; accepted_reason: string | null;
+  /** optimistic concurrency token for PATCH (409 `finding_conflict`) */
+  version: number;
+  history: FindingEvent[];
+}
+export interface SecurityFindingFilters { status?: FindingStatus; severity?: FindingSeverity; cursor?: string; per_page?: number }
+/** PATCH body: note always required (≥ 10 chars); Fixed needs retest.status 'passed'; accepted_risk needs reason + until (≤ 90 d). */
+export interface SecurityFindingUpdateInput {
+  version: number; note: string;
+  status?: FindingStatus; owner_id?: string | null; due_on?: string | null;
+  retest?: { status: FindingRetestStatus; at?: string | null; by?: string | null };
+  linked_fix?: string | null; accepted_until?: string | null; accepted_reason?: string | null;
+}
+/** 422 `finding_rule` → `details.rule` */
+export type FindingRuleViolation = 'note_required' | 'retest_required' | 'acceptance_expiry' | 'acceptance_reason' | 'acceptance_forbidden';
+export function findingReference(n: number): string {
+  return `PT-${n}`;
+}
+
+// ----- Audit chain (9d-B §4, P9D-15 – P9D-21) -----
+/** `broken` = the row named by the newest failed verification; `legacy` = before the 9d cutover (never chained). */
+export type AuditChainRowStatus = 'sealed' | 'pending' | 'legacy' | 'broken';
+export interface AuditChainState {
+  status: AuditChainRowStatus;
+  /** tenant id or 'platform'; null while pending/legacy */
+  chain_key: string | null; seq: number | null; hash: string | null; prev_hash: string | null;
+}
+export type AuditValue = string | number | boolean | null;
+/** `values` = before/after recorded; `changed` = only the field name is known; `redacted` = secret/contact field, no values. */
+export type AuditChangeKind = 'values' | 'changed' | 'redacted';
+export interface AuditChange { field: string; kind: AuditChangeKind; before: AuditValue; after: AuditValue }
+export const AUDIT_CHAIN_BREAK_REASONS = [
+  'hash_mismatch', 'prev_mismatch', 'seq_gap', 'head_mismatch', 'checkpoint_mismatch', 'anchor_mismatch', 'version_unknown',
+] as const;
+export type AuditChainBreakReason = (typeof AUDIT_CHAIN_BREAK_REASONS)[number];
+export const AUDIT_CHAIN_BREAK_LABELS: Record<AuditChainBreakReason, string> = {
+  hash_mismatch: 'Hash mismatch', prev_mismatch: 'Previous hash mismatch', seq_gap: 'Missing entries',
+  head_mismatch: 'Chain head mismatch', checkpoint_mismatch: 'Checkpoint mismatch', anchor_mismatch: 'Anchor mismatch',
+  version_unknown: 'Unknown hash version',
+};
+export interface AuditChainBreak {
+  chain_key: string; tenant: AdminShopRef | null; seq: number;
+  /** null when the row is missing (seq_gap) */
+  entry_id: string | null; action: string | null; occurred_at: string | null;
+  reason: AuditChainBreakReason;
+  stored_hash: string | null; recomputed_hash: string | null; prev_hash: string | null;
+}
+export type AuditVerificationScope = 'incremental' | 'full' | 'tenant';
+export type AuditVerificationStatus = 'queued' | 'running' | 'passed' | 'failed' | 'error';
+export interface AuditChainVerification {
+  id: string;
+  /** VER-n (auditVerificationReference) */
+  number: number;
+  scope: AuditVerificationScope; tenant: AdminShopRef | null;
+  status: AuditVerificationStatus;
+  triggered_by: { type: 'schedule' | 'staff'; id: string | null; name: string | null };
+  rows_total: number | null; rows_checked: number; chains_checked: number; legacy_rows_skipped: number;
+  /** 0–100 while running, else null */
+  progress_percent: number | null;
+  breaks: AuditChainBreak[];
+  /** `timed_out` | `unsupported_version` | `internal` when status = error */
+  error_code: string | null;
+  queued_at: string; started_at: string | null; finished_at: string | null;
+}
+export interface AuditChainVerificationInput { scope: 'incremental' | 'full' | 'tenant'; tenant_id?: string | null }
+/** Banner / tile states (`2169:13359` … `2169:13383`). */
+export type AuditChainOverallStatus = 'never_verified' | 'verifying' | 'intact' | 'broken' | 'failed';
+export interface AuditChainSummary {
+  status: AuditChainOverallStatus;
+  last_verified_at: string | null;
+  entries_checked: number | null; entries_total: number | null; progress_percent: number | null;
+  broken_at: { entry_id: string | null; sequence: number; occurred_at: string | null; action: string | null; chain_key: string } | null;
+  failure_reason: string | null;
+  current: AuditChainVerification | null; last_finished: AuditChainVerification | null;
+  next_scheduled_at: string | null;
+  chains: number; unsealed_rows: number; oldest_unsealed_seconds: number | null;
+  legacy_rows_estimate: number | null; cutover_at: string | null; last_anchor_at: string | null;
+}
+export function auditVerificationReference(n: number): string {
+  return `VER-${n}`;
+}
+export type AuditChainRowFilter = AuditChainRowStatus;
+export const AUDIT_EXPORT_MAX_ROWS = 50000;
+export type SecurityAuditAction =
+  | 'audit_chain.verified' | 'audit_chain.verification_failed' | 'audit_chain.verification_started'
+  | 'audit_logs.exported' | 'security_finding.imported' | 'security_finding.updated';
+export const SECURITY_AUDIT_ACTIONS: readonly SecurityAuditAction[] = [
+  'audit_chain.verified', 'audit_chain.verification_failed', 'audit_chain.verification_started',
+  'audit_logs.exported', 'security_finding.imported', 'security_finding.updated',
+];
+export const SECURITY_ALERT_RULE_KEYS: readonly AlertRuleKey[] = ['audit_chain_broken', 'audit_seal_stale'];
+
+// ----- Security page (`/security`, `2167:11866`) -----
+export interface SecurityOverview {
+  /** header pill + first tile: open (status open|fixing) critical+high findings and open critical+high prod advisories */
+  open_high: { total: number; pentest: number; dependency: number };
+  dependency_audit: DependencyAuditSummary;
+  csp: {
+    modes: Record<CspApp, CspMode>;
+    sample_rate: Record<CspApp, number>;
+    reports_24h: number; directives_24h: number; apps_24h: number;
+    /** 0–1 share of extension reports in 24 h */
+    extension_share: number;
+  };
+  pentest: {
+    /** latest pentest label, e.g. "Pentest Jan 2027"; null when none imported */
+    label: string | null;
+    fixed: number; total: number;
+    open_by_severity: Record<FindingSeverity, number>;
+    retest_on: string | null;
+  };
+  audit_chain: AuditChainSummary;
+  runbook_path: string;
 }

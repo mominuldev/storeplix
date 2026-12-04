@@ -1,8 +1,24 @@
 openapi: 3.1.0
 info:
   title: Store Plix API
-  version: 1.29.0
+  version: 1.30.0
   description: |
+    1.30.0 (2026-12-04, Phase 9d security hardening; PHASE-9D-CONTRACT.md, ADR 0034; Q430–Q452 defaults in effect, PO
+    review pending). Part 9d-A — public POST /csp-reports?app=merchant|admin and storefront-key POST
+    /storefront/csp-reports (CSP violation reports, legacy and Reporting API formats; always 204, 413 over 16 KB, 429
+    rate_limited; only grouped counts are kept). Part 9d-B — new tag admin-security: GET /admin/security
+    (SecurityOverview), /admin/security/advisories (cursor), /admin/security/csp-violations, /admin/security/findings
+    (cursor; manage_incidents), GET/PATCH /admin/security/findings/{finding} (409 finding_conflict, 422 finding_rule);
+    admin-observability: GET /admin/audit-logs/chain (AuditChainSummary), GET/POST /admin/audit-logs/verifications
+    (202 queued, 409 verification_running), GET /admin/audit-logs/verifications/{verification}; admin: GET
+    /admin/audit-logs/export (CSV, manage_settings, 422 export_too_large). AdminAuditEntry gains request_id, chain
+    (AuditChainState) and changes (AuditChange[]); /admin/audit-logs and /admin/tenants/{tenant}/audit-logs gain
+    filter[chain_status]. AlertRuleKey gains audit_chain_broken, audit_seal_stale. New parameters FindingPath,
+    VerificationPath. New schemas CspMode, CspApp, CspDisposition, CspViolationClass, CspBlockedOrigin, CspViolationGroup,
+    AdvisorySeverity, SeverityCounts, DependencyEcosystemSummary, DependencyAuditPolicy, DependencyAuditSummary,
+    DependencyAdvisory, FindingSeverity, FindingStatus, FindingRetest, FindingEvent, SecurityFindingSummary,
+    SecurityFinding, SecurityFindingUpdateInput, AuditChainState, AuditChange, AuditChainBreak, AuditChainVerification,
+    AuditChainVerificationInput, AuditChainSummary, SecurityOverview. Merchant AuditLog is unchanged.
     1.29.0 (2026-11-29, Phase 9b backups / PITR / restore drills; PHASE-9B-CONTRACT.md, ADR 0032; Q393–Q408 defaults
     accepted, Q409–Q413 open with defaults in effect, Q414 record only). Internal (never public; internal listener only;
     bearer BACKUP_REPORT_TOKEN — new security scheme backupReportToken): POST /internal/backups/runs and POST
@@ -473,7 +489,12 @@ tags:
     §4.3); Phase 9b: backup run, drill and status reports (PHASE-9B §4); not exposed publicly'
 - name: admin-observability
   description: 'Phase 9a: integration health, queues, alert rules and incidents for platform staff (PHASE-9A §5–§7);
-    view_system_health, writes manage_incidents. Phase 9b: read-only backups overview, runs and restore drills (PHASE-9B §7)'
+    view_system_health, writes manage_incidents. Phase 9b: read-only backups overview, runs and restore drills (PHASE-9B §7).
+    Phase 9d-B: audit chain summary and verifications (PHASE-9D §4.5, §5.1)'
+- name: admin-security
+  description: 'Phase 9d-B: Security page — dependency audit, advisories, CSP violation groups, pentest findings (PHASE-9D §5.1, §7)'
+- name: security
+  description: 'Phase 9d-A: CSP violation report intake (PHASE-9D §2.5)'
 paths:
   /health:
     get:
@@ -13094,6 +13115,13 @@ paths:
       security:
       - sessionCookie: []
       parameters:
+      - in: query
+        name: filter[chain_status]
+        required: false
+        description: Phase 9d-B. Rows by hash-chain state.
+        schema:
+          type: string
+          enum: [sealed, pending, legacy, broken]
       - $ref: '#/components/parameters/AdminTenantPath'
       - in: query
         name: cursor
@@ -13969,6 +13997,13 @@ paths:
       security:
       - sessionCookie: []
       parameters:
+      - in: query
+        name: filter[chain_status]
+        required: false
+        description: Phase 9d-B. Rows by hash-chain state.
+        schema:
+          type: string
+          enum: [sealed, pending, legacy, broken]
       - in: query
         name: filter[tenant]
         schema:
@@ -28421,6 +28456,529 @@ paths:
           $ref: '#/components/responses/AdminForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /csp-reports:
+    post:
+      tags:
+      - security
+      summary: CSP violation report (SPAs)
+      operationId: postCspReport
+      description: 'PHASE-9D §2.5. Public, no auth, no tenant, no CSRF; reached same-origin through the SPA hosts. Body ≤
+        16 KB; legacy `csp-report` object or Reporting API array (≤ 20 items, `csp-violation` only). Only disposition,
+        effective directive (allowlist), normalised blocked origin and the page template are counted; nothing else is
+        stored or logged. Always 204 (also for unparseable bodies). Limiter `csp-reports` 60/min per client IP + 3,000/min
+        global.'
+      security: []
+      parameters:
+      - in: query
+        name: app
+        required: true
+        schema:
+          type: string
+          enum: [merchant, admin]
+      requestBody:
+        required: false
+        content:
+          application/csp-report:
+            schema:
+              type: object
+              additionalProperties: true
+          application/reports+json:
+            schema:
+              type: array
+              maxItems: 20
+              items:
+                type: object
+                additionalProperties: true
+          application/json:
+            schema: {}
+      responses:
+        '204':
+          description: Accepted (or ignored)
+        '413':
+          description: Body over 16 KB
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /storefront/csp-reports:
+    post:
+      tags:
+      - security
+      summary: CSP violation report (storefront)
+      operationId: postStorefrontCspReport
+      description: 'PHASE-9D §2.5. Server-to-server from the storefront route `/api/csp-report` (sampled responses only).
+        X-Storefront-Host is validated like every storefront call but never stored. Same parsing and answers as
+        /csp-reports; app = storefront.'
+      security:
+      - storefrontKey: []
+      parameters:
+      - in: header
+        name: X-Storefront-Host
+        required: true
+        schema:
+          type: string
+          maxLength: 253
+      requestBody:
+        required: false
+        content:
+          application/csp-report:
+            schema:
+              type: object
+              additionalProperties: true
+          application/reports+json:
+            schema:
+              type: array
+              maxItems: 20
+              items:
+                type: object
+                additionalProperties: true
+          application/json:
+            schema: {}
+      responses:
+        '204':
+          description: Accepted (or ignored)
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          description: Body over 16 KB
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/security:
+    get:
+      tags:
+      - admin-security
+      summary: Security overview
+      operationId: getAdminSecurityOverview
+      description: 'PHASE-9D §5.1 (Figma 2167:11866). `view_system_health`. Tiles, dependency audit panel, CSP summary and
+        modes (from config), pentest counts (no titles), audit chain summary. Throttle `admin-health`; cached 15 s.'
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/SecurityOverview'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/security/advisories:
+    get:
+      tags:
+      - admin-security
+      summary: Open dependency advisories
+      operationId: listAdminSecurityAdvisories
+      description: 'PHASE-9D §3 (Figma 2167:11986). `view_system_health`. Unresolved advisories, moderate and above; open
+        first, then severity, then first_seen_at; cursor (25 default, ≤ 100).'
+      security:
+      - sessionCookie: []
+      parameters:
+      - in: query
+        name: filter[severity]
+        schema:
+          $ref: '#/components/schemas/AdvisorySeverity'
+      - in: query
+        name: filter[status]
+        schema:
+          type: string
+          enum: [open, ignored]
+      - in: query
+        name: cursor
+        schema:
+          type: string
+          maxLength: 512
+      - in: query
+        name: per_page
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DependencyAdvisory'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/security/csp-violations:
+    get:
+      tags:
+      - admin-security
+      summary: CSP violation groups
+      operationId: listAdminCspViolations
+      description: 'PHASE-9D §2.5 (Figma 2169:13004). `view_system_health`. Groups by directive + app + disposition over the
+        range, reports desc, ≤ 100 groups; top 3 blocked origins each. Page templates only, never URLs.'
+      security:
+      - sessionCookie: []
+      parameters:
+      - in: query
+        name: filter[range]
+        schema:
+          type: string
+          enum: [24h, 7d, 30d]
+          default: 24h
+      - in: query
+        name: filter[app]
+        schema:
+          $ref: '#/components/schemas/CspApp'
+      - in: query
+        name: filter[class]
+        schema:
+          $ref: '#/components/schemas/CspViolationClass'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CspViolationGroup'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/security/findings:
+    get:
+      tags:
+      - admin-security
+      summary: Pentest findings
+      operationId: listAdminSecurityFindings
+      description: 'PHASE-9D §6, §7 (Figma 2167:12106). `manage_incidents` (other roles see counts on the overview only).
+        Open/fixing first, then severity, then due_on; cursor.'
+      security:
+      - sessionCookie: []
+      parameters:
+      - in: query
+        name: filter[status]
+        schema:
+          $ref: '#/components/schemas/FindingStatus'
+      - in: query
+        name: filter[severity]
+        schema:
+          $ref: '#/components/schemas/FindingSeverity'
+      - in: query
+        name: cursor
+        schema:
+          type: string
+          maxLength: 512
+      - in: query
+        name: per_page
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SecurityFindingSummary'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/security/findings/{finding}:
+    parameters:
+    - $ref: '#/components/parameters/FindingPath'
+    get:
+      tags:
+      - admin-security
+      summary: Pentest finding
+      operationId: getAdminSecurityFinding
+      description: 'PHASE-9D (Figma 2167:12189). `manage_incidents`. Detail with history.'
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/SecurityFinding'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    patch:
+      tags:
+      - admin-security
+      summary: Update a pentest finding
+      operationId: updateAdminSecurityFinding
+      description: 'PHASE-9D P9D-25. `manage_incidents`; status `accepted_risk` also needs `manage_settings`. Note ≥ 10
+        chars always; `fixed` needs retest.status passed (with at + by); `accepted_risk` needs accepted_reason and
+        accepted_until ≤ 90 days ahead. Severity, title and description are read-only. Writes security_finding_events and
+        audit_logs `security_finding.updated` (meta.diff). Throttle `admin-write`.'
+      security:
+      - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SecurityFindingUpdateInput'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/SecurityFinding'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: finding_conflict (stale version)
+        '422':
+          description: validation_failed, or finding_rule with details.rule (note_required | retest_required |
+            acceptance_expiry | acceptance_reason | acceptance_forbidden)
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/audit-logs/chain:
+    get:
+      tags:
+      - admin-observability
+      summary: Audit chain summary
+      operationId: getAdminAuditChainSummary
+      description: 'PHASE-9D §4.5 (Figma 2169:13359 … 2169:13383). `view_system_health`. Banner state; poll every 5 s while
+        verifying.'
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AuditChainSummary'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/audit-logs/verifications:
+    get:
+      tags:
+      - admin-observability
+      summary: Audit chain verifications
+      operationId: listAdminAuditChainVerifications
+      description: 'PHASE-9D §4.5. `view_system_health`. Newest first; cursor.'
+      security:
+      - sessionCookie: []
+      parameters:
+      - in: query
+        name: cursor
+        schema:
+          type: string
+          maxLength: 512
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditChainVerification'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      tags:
+      - admin-observability
+      summary: Start an audit chain verification
+      operationId: startAdminAuditChainVerification
+      description: 'PHASE-9D P9D-20 (Figma 2167:12454). `manage_incidents`. Queued job, single flight. Audited
+        `audit_chain.verification_started`. Throttle `admin-write`.'
+      security:
+      - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuditChainVerificationInput'
+      responses:
+        '202':
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AuditChainVerification'
+        '409':
+          description: verification_running
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/audit-logs/verifications/{verification}:
+    parameters:
+    - $ref: '#/components/parameters/VerificationPath'
+    get:
+      tags:
+      - admin-observability
+      summary: Audit chain verification
+      operationId: getAdminAuditChainVerification
+      description: 'PHASE-9D §4.5. `view_system_health`. Detail incl. breaks (≤ 20; stored and recomputed hashes).'
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AuditChainVerification'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/audit-logs/export:
+    get:
+      tags:
+      - admin
+      summary: Export the platform audit log (CSV)
+      operationId: exportAdminAuditLogs
+      description: 'PHASE-9D P9D-26. `manage_settings` (super_admin). Same filters as /admin/audit-logs (no cursor).
+        ≤ 50,000 rows else 422 export_too_large (+ details.limit). Formula-neutralised cells; columns include chain seq and
+        hash. Audited `audit_logs.exported` (filters, row count). Throttle `audit-export` 5/hour per staff.'
+      security:
+      - sessionCookie: []
+      parameters:
+      - in: query
+        name: filter[tenant]
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - in: query
+        name: filter[actor]
+        schema:
+          $ref: '#/components/schemas/Ulid'
+      - in: query
+        name: filter[actor_type]
+        schema:
+          type: string
+          enum: [user, system, platform_user]
+      - in: query
+        name: filter[action]
+        schema:
+          type: string
+          maxLength: 64
+      - in: query
+        name: filter[from]
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: filter[to]
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: filter[impersonation]
+        schema:
+          type: boolean
+      - in: query
+        name: filter[chain_status]
+        schema:
+          type: string
+          enum: [sealed, pending, legacy, broken]
+      responses:
+        '200':
+          description: CSV file
+          content:
+            text/csv:
+              schema:
+                type: string
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /admin/backups:
     get:
       tags:
@@ -28595,6 +29153,18 @@ paths:
           $ref: '#/components/responses/RateLimited'
 components:
   parameters:
+    FindingPath:
+      in: path
+      name: finding
+      required: true
+      schema:
+        $ref: '#/components/schemas/Ulid'
+    VerificationPath:
+      in: path
+      name: verification
+      required: true
+      schema:
+        $ref: '#/components/schemas/Ulid'
     RestoreDrillPath:
       in: path
       name: drill
@@ -29352,6 +29922,608 @@ components:
           schema:
             $ref: '#/components/schemas/ApiError'
   schemas:
+    CspMode:
+      type: string
+      enum: ['off', report-only, enforce]
+    CspApp:
+      type: string
+      enum: [storefront, merchant, admin]
+    CspDisposition:
+      type: string
+      enum: [enforce, report]
+    CspViolationClass:
+      type: string
+      enum: [extension, content, review, investigate]
+    CspBlockedOrigin:
+      type: object
+      required: [origin, count]
+      properties:
+        origin:
+          type: string
+          maxLength: 270
+        count:
+          type: integer
+    CspViolationGroup:
+      type: object
+      required: [directive, app, disposition, reports, pages, last_seen_at, classification, top_blocked_origins]
+      properties:
+        directive:
+          type: string
+          description: Effective directive from CSP_DIRECTIVES or `other`.
+        app:
+          $ref: '#/components/schemas/CspApp'
+        disposition:
+          $ref: '#/components/schemas/CspDisposition'
+        reports:
+          type: integer
+        pages:
+          type: integer
+          description: Distinct page templates (never URLs).
+        last_seen_at:
+          type: string
+          format: date-time
+        classification:
+          $ref: '#/components/schemas/CspViolationClass'
+        top_blocked_origins:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/CspBlockedOrigin'
+    AdvisorySeverity:
+      type: string
+      enum: [critical, high, moderate, low]
+    SeverityCounts:
+      type: object
+      required: [critical, high, moderate, low]
+      properties:
+        critical:
+          type: integer
+        high:
+          type: integer
+        moderate:
+          type: integer
+        low:
+          type: integer
+    DependencyEcosystemSummary:
+      type: object
+      required: [key, packages, counts, result, duration_seconds]
+      properties:
+        key:
+          type: string
+          enum: [composer, pnpm]
+        packages:
+          type: integer
+        counts:
+          $ref: '#/components/schemas/SeverityCounts'
+        result:
+          type: string
+          enum: [passed, failed]
+        duration_seconds:
+          type: [integer, 'null']
+    DependencyAuditPolicy:
+      type: object
+      required: [fail_on_prod, fail_on_dev, exception_max_days, exceptions_file]
+      properties:
+        fail_on_prod:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdvisorySeverity'
+        fail_on_dev:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdvisorySeverity'
+        exception_max_days:
+          type: integer
+        exceptions_file:
+          type: string
+    DependencyAuditSummary:
+      type: object
+      required: [configured, last_run_at, commit_sha, stale, result, counts, ecosystems, ignored_count, next_ignore_expiry, policy]
+      properties:
+        configured:
+          type: boolean
+        last_run_at:
+          type: [string, 'null']
+          format: date-time
+        commit_sha:
+          type: [string, 'null']
+        stale:
+          type: boolean
+          description: Last pulled report older than 36 h.
+        result:
+          type: [string, 'null']
+          enum: [passed, failed, null]
+        counts:
+          $ref: '#/components/schemas/SeverityCounts'
+        ecosystems:
+          type: array
+          items:
+            $ref: '#/components/schemas/DependencyEcosystemSummary'
+        ignored_count:
+          type: integer
+        next_ignore_expiry:
+          type: [string, 'null']
+          format: date
+        policy:
+          $ref: '#/components/schemas/DependencyAuditPolicy'
+    DependencyAdvisory:
+      type: object
+      required: [id, ecosystem, package, apps, dev_only, advisory_id, title, severity, installed_version, fixed_version,
+        first_seen_at, status, ignored_until, ignore_reason, linked_pr]
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        ecosystem:
+          type: string
+          enum: [composer, pnpm]
+        package:
+          type: string
+        apps:
+          type: array
+          items:
+            type: string
+        dev_only:
+          type: boolean
+        advisory_id:
+          type: string
+        title:
+          type: string
+          maxLength: 200
+        severity:
+          $ref: '#/components/schemas/AdvisorySeverity'
+        installed_version:
+          type: string
+        fixed_version:
+          type: [string, 'null']
+        first_seen_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [open, ignored]
+        ignored_until:
+          type: [string, 'null']
+          format: date
+        ignore_reason:
+          type: [string, 'null']
+        linked_pr:
+          type: [string, 'null']
+    FindingSeverity:
+      type: string
+      enum: [critical, high, medium, low, info]
+    FindingStatus:
+      type: string
+      enum: [open, fixing, fixed, accepted_risk]
+    FindingRetest:
+      type: object
+      required: [status, at, by]
+      properties:
+        status:
+          type: string
+          enum: [pending, passed, failed, not_needed]
+        at:
+          type: [string, 'null']
+          format: date
+        by:
+          type: [string, 'null']
+    FindingEvent:
+      type: object
+      required: [kind, from, to, note, actor, at]
+      properties:
+        kind:
+          type: string
+          enum: [imported, status, owner, due, retest, note]
+        from:
+          type: [string, 'null']
+        to:
+          type: [string, 'null']
+        note:
+          type: [string, 'null']
+        actor:
+          oneOf:
+          - type: object
+            required: [id, name]
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              name:
+                type: string
+          - type: 'null'
+        at:
+          type: string
+          format: date-time
+    SecurityFindingSummary:
+      type: object
+      required: [id, ref, title, area, severity, owner, due_on, overdue, status, retest]
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        ref:
+          type: string
+          pattern: ^PT-[0-9]+$
+        title:
+          type: string
+          maxLength: 160
+        area:
+          type: string
+        severity:
+          $ref: '#/components/schemas/FindingSeverity'
+        owner:
+          oneOf:
+          - type: object
+            required: [id, name]
+            properties:
+              id:
+                $ref: '#/components/schemas/Ulid'
+              name:
+                type: string
+          - type: 'null'
+        due_on:
+          type: [string, 'null']
+          format: date
+        overdue:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/FindingStatus'
+        retest:
+          $ref: '#/components/schemas/FindingRetest'
+    SecurityFinding:
+      allOf:
+      - $ref: '#/components/schemas/SecurityFindingSummary'
+      - type: object
+        required: [pentest_label, cvss, found_on, report_ref, description, linked_fix, accepted_until, accepted_reason, version, history]
+        properties:
+          pentest_label:
+            type: string
+          cvss:
+            type: [number, 'null']
+            minimum: 0
+            maximum: 10
+          found_on:
+            type: string
+            format: date
+          report_ref:
+            type: string
+            maxLength: 120
+          description:
+            type: string
+          linked_fix:
+            type: [string, 'null']
+            maxLength: 200
+          accepted_until:
+            type: [string, 'null']
+            format: date
+          accepted_reason:
+            type: [string, 'null']
+          version:
+            type: integer
+          history:
+            type: array
+            items:
+              $ref: '#/components/schemas/FindingEvent'
+    SecurityFindingUpdateInput:
+      type: object
+      required: [version, note]
+      properties:
+        version:
+          type: integer
+        note:
+          type: string
+          minLength: 10
+          maxLength: 2000
+        status:
+          $ref: '#/components/schemas/FindingStatus'
+        owner_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        due_on:
+          type: [string, 'null']
+          format: date
+        retest:
+          type: object
+          required: [status]
+          properties:
+            status:
+              type: string
+              enum: [pending, passed, failed, not_needed]
+            at:
+              type: [string, 'null']
+              format: date
+            by:
+              type: [string, 'null']
+              maxLength: 120
+        linked_fix:
+          type: [string, 'null']
+          maxLength: 200
+        accepted_until:
+          type: [string, 'null']
+          format: date
+        accepted_reason:
+          type: [string, 'null']
+          maxLength: 2000
+    AuditChainState:
+      type: object
+      required: [status, chain_key, seq, hash, prev_hash]
+      properties:
+        status:
+          type: string
+          enum: [sealed, pending, legacy, broken]
+        chain_key:
+          type: [string, 'null']
+          description: Tenant id or `platform`.
+        seq:
+          type: [integer, 'null']
+        hash:
+          type: [string, 'null']
+          pattern: ^[0-9a-f]{64}$
+        prev_hash:
+          type: [string, 'null']
+          pattern: ^[0-9a-f]{64}$
+    AuditChange:
+      type: object
+      required: [field, kind, before, after]
+      properties:
+        field:
+          type: string
+        kind:
+          type: string
+          enum: [values, changed, redacted]
+        before:
+          type: [string, number, boolean, 'null']
+        after:
+          type: [string, number, boolean, 'null']
+    AuditChainBreak:
+      type: object
+      required: [chain_key, tenant, seq, entry_id, action, occurred_at, reason, stored_hash, recomputed_hash, prev_hash]
+      properties:
+        chain_key:
+          type: string
+        tenant:
+          oneOf:
+          - $ref: '#/components/schemas/AdminShopRef'
+          - type: 'null'
+        seq:
+          type: integer
+        entry_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+        action:
+          type: [string, 'null']
+        occurred_at:
+          type: [string, 'null']
+          format: date-time
+        reason:
+          type: string
+          enum: [hash_mismatch, prev_mismatch, seq_gap, head_mismatch, checkpoint_mismatch, anchor_mismatch, version_unknown]
+        stored_hash:
+          type: [string, 'null']
+        recomputed_hash:
+          type: [string, 'null']
+        prev_hash:
+          type: [string, 'null']
+    AuditChainVerification:
+      type: object
+      required: [id, number, scope, tenant, status, triggered_by, rows_total, rows_checked, chains_checked,
+        legacy_rows_skipped, progress_percent, breaks, error_code, queued_at, started_at, finished_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        number:
+          type: integer
+          description: Shown as VER-n.
+        scope:
+          type: string
+          enum: [incremental, full, tenant]
+        tenant:
+          oneOf:
+          - $ref: '#/components/schemas/AdminShopRef'
+          - type: 'null'
+        status:
+          type: string
+          enum: [queued, running, passed, failed, error]
+        triggered_by:
+          type: object
+          required: [type, id, name]
+          properties:
+            type:
+              type: string
+              enum: [schedule, staff]
+            id:
+              oneOf:
+              - $ref: '#/components/schemas/Ulid'
+              - type: 'null'
+            name:
+              type: [string, 'null']
+        rows_total:
+          type: [integer, 'null']
+        rows_checked:
+          type: integer
+        chains_checked:
+          type: integer
+        legacy_rows_skipped:
+          type: integer
+        progress_percent:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 100
+        breaks:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/AuditChainBreak'
+        error_code:
+          type: [string, 'null']
+          enum: [timed_out, unsupported_version, internal, null]
+        queued_at:
+          type: string
+          format: date-time
+        started_at:
+          type: [string, 'null']
+          format: date-time
+        finished_at:
+          type: [string, 'null']
+          format: date-time
+    AuditChainVerificationInput:
+      type: object
+      required: [scope]
+      properties:
+        scope:
+          type: string
+          enum: [incremental, full, tenant]
+        tenant_id:
+          oneOf:
+          - $ref: '#/components/schemas/Ulid'
+          - type: 'null'
+          description: Required when scope = tenant.
+    AuditChainSummary:
+      type: object
+      required: [status, last_verified_at, entries_checked, entries_total, progress_percent, broken_at, failure_reason,
+        current, last_finished, next_scheduled_at, chains, unsealed_rows, oldest_unsealed_seconds, legacy_rows_estimate,
+        cutover_at, last_anchor_at]
+      properties:
+        status:
+          type: string
+          enum: [never_verified, verifying, intact, broken, failed]
+        last_verified_at:
+          type: [string, 'null']
+          format: date-time
+        entries_checked:
+          type: [integer, 'null']
+        entries_total:
+          type: [integer, 'null']
+        progress_percent:
+          type: [integer, 'null']
+        broken_at:
+          oneOf:
+          - type: object
+            required: [entry_id, sequence, occurred_at, action, chain_key]
+            properties:
+              entry_id:
+                oneOf:
+                - $ref: '#/components/schemas/Ulid'
+                - type: 'null'
+              sequence:
+                type: integer
+              occurred_at:
+                type: [string, 'null']
+                format: date-time
+              action:
+                type: [string, 'null']
+              chain_key:
+                type: string
+          - type: 'null'
+        failure_reason:
+          type: [string, 'null']
+        current:
+          oneOf:
+          - $ref: '#/components/schemas/AuditChainVerification'
+          - type: 'null'
+        last_finished:
+          oneOf:
+          - $ref: '#/components/schemas/AuditChainVerification'
+          - type: 'null'
+        next_scheduled_at:
+          type: [string, 'null']
+          format: date-time
+        chains:
+          type: integer
+        unsealed_rows:
+          type: integer
+          description: Capped at 10,000.
+        oldest_unsealed_seconds:
+          type: [integer, 'null']
+        legacy_rows_estimate:
+          type: [integer, 'null']
+        cutover_at:
+          type: [string, 'null']
+          format: date-time
+        last_anchor_at:
+          type: [string, 'null']
+          format: date-time
+    SecurityOverview:
+      type: object
+      required: [open_high, dependency_audit, csp, pentest, audit_chain, runbook_path]
+      properties:
+        open_high:
+          type: object
+          required: [total, pentest, dependency]
+          properties:
+            total:
+              type: integer
+            pentest:
+              type: integer
+            dependency:
+              type: integer
+        dependency_audit:
+          $ref: '#/components/schemas/DependencyAuditSummary'
+        csp:
+          type: object
+          required: [modes, sample_rate, reports_24h, directives_24h, apps_24h, extension_share]
+          properties:
+            modes:
+              type: object
+              required: [storefront, merchant, admin]
+              properties:
+                storefront:
+                  $ref: '#/components/schemas/CspMode'
+                merchant:
+                  $ref: '#/components/schemas/CspMode'
+                admin:
+                  $ref: '#/components/schemas/CspMode'
+            sample_rate:
+              type: object
+              required: [storefront, merchant, admin]
+              properties:
+                storefront:
+                  type: number
+                merchant:
+                  type: number
+                admin:
+                  type: number
+            reports_24h:
+              type: integer
+            directives_24h:
+              type: integer
+            apps_24h:
+              type: integer
+            extension_share:
+              type: number
+              minimum: 0
+              maximum: 1
+        pentest:
+          type: object
+          required: [label, fixed, total, open_by_severity, retest_on]
+          properties:
+            label:
+              type: [string, 'null']
+            fixed:
+              type: integer
+            total:
+              type: integer
+            open_by_severity:
+              type: object
+              required: [critical, high, medium, low, info]
+              properties:
+                critical:
+                  type: integer
+                high:
+                  type: integer
+                medium:
+                  type: integer
+                low:
+                  type: integer
+                info:
+                  type: integer
+            retest_on:
+              type: [string, 'null']
+              format: date
+        audit_chain:
+          $ref: '#/components/schemas/AuditChainSummary'
+        runbook_path:
+          type: string
+          example: docs/deployment/SECURITY-INCIDENT.md
     TrackingProvider:
       type: string
       enum:
@@ -46739,6 +47911,9 @@ components:
       - meta
       - impersonation_id
       - created_at
+      - request_id
+      - chain
+      - changes
       properties:
         id:
           $ref: '#/components/schemas/Ulid'
@@ -46817,6 +47992,17 @@ components:
         created_at:
           type: string
           format: date-time
+        request_id:
+          type: [string, 'null']
+          maxLength: 64
+          description: Phase 9d-B (P9D-27). The 9a request id of the writing request; null for older rows and system jobs.
+        chain:
+          $ref: '#/components/schemas/AuditChainState'
+        changes:
+          type: array
+          description: Phase 9d-B (P9D-21). Derived from meta.diff and legacy from/to / changed keys; [] when none.
+          items:
+            $ref: '#/components/schemas/AuditChange'
     Impersonation:
       type: object
       required:
@@ -55891,7 +57077,7 @@ components:
     AlertRuleKey:
       type: string
       enum: [api_5xx_rate, api_p95_latency, queue_wait, db_cpu, redis_memory, scheduler_heartbeat, provider_down, backup_stale,
-        wal_archive_stale, restore_drill_overdue]
+        wal_archive_stale, restore_drill_overdue, audit_chain_broken, audit_seal_stale]
     AlertRule:
       type: object
       required: [key, name, condition, state, firing_components, since]
