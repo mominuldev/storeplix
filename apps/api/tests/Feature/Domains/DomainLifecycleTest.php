@@ -59,7 +59,9 @@ class DomainLifecycleTest extends TestCase
         $this->assertSame('active', $row->status);
         $this->assertNotNull($row->activated_at);
         $this->assertNull($row->failure_code);
-        $this->assertTrue($row->next_check_at->between(now()->addHours(23), now()->addHours(25)));
+        // Daily cadence is 24 h ± 60 min, and next_check_at is stored to the whole second: compare at second precision
+        // or a −60 min draw lands a fraction of a second before now()+23h and fails (~1 in 121 runs).
+        $this->assertTrue($row->next_check_at->between(now()->addHours(23)->startOfSecond(), now()->addHours(25)));
         Mail::assertQueued(DomainStatusMail::class, 1);
     }
 
