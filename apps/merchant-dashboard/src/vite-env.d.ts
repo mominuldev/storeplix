@@ -20,3 +20,10 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+/** PHASE-9D §2.2: theme config validators compiled by ajv at build time (vite.config.ts `themeValidators`). */
+declare module 'virtual:theme-validators' {
+  import type { ValidateFunction } from 'ajv/dist/2020';
+  const validators: Readonly<Record<string, ValidateFunction>>;
+  export default validators;
+}
