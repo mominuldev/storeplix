@@ -1,0 +1,67 @@
+# Phase 9d (PHASE-9D-CONTRACT §3, P9D-8, S394, S396): weekly version updates + security updates for every ecosystem we
+# ship. Version updates wait 14 days after a release (`cooldown`, the standing package-age rule); Dependabot SECURITY
+# updates are not subject to cooldown, so a fix for an advisory is proposed as soon as it exists (P9D-8: security updates
+# are exempt from the 14-day rule). Minor/patch version updates are grouped per ecosystem; security updates stay one PR
+# per advisory so each can be merged on its own. `open-pull-requests-limit` caps version updates only.
+# CI on each PR (deps-audit, image-scan, the test suites) decides whether it can merge; nothing auto-merges.
+version: 2
+updates:
+  - package-ecosystem: composer
+    directory: /apps/api
+    schedule: { interval: weekly, day: monday, time: "03:00", timezone: Asia/Dhaka }
+    cooldown: { default-days: 14 }
+    open-pull-requests-limit: 5
+    groups:
+      composer-minor-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
+    labels: [dependencies, api]
+    commit-message: { prefix: "chore(deps)", prefix-development: "chore(deps-dev)" }
+
+  # The pnpm workspace (apps/merchant-dashboard, apps/super-admin, apps/storefront, packages/*): one lockfile at the root.
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "03:00", timezone: Asia/Dhaka }
+    cooldown: { default-days: 14 }
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
+    labels: [dependencies, web]
+    commit-message: { prefix: "chore(deps)", prefix-development: "chore(deps-dev)" }
+
+  # QA's Playwright project (own lockfile, installed with --ignore-workspace).
+  - package-ecosystem: npm
+    directory: /tests/e2e
+    schedule: { interval: weekly, day: monday, time: "03:00", timezone: Asia/Dhaka }
+    cooldown: { default-days: 14 }
+    open-pull-requests-limit: 2
+    groups:
+      e2e-all:
+        applies-to: version-updates
+        patterns: ["*"]
+    labels: [dependencies, qa]
+    commit-message: { prefix: "chore(deps-dev)" }
+
+  # Third-party actions are pinned by commit SHA with the tag in a comment; Dependabot updates both.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "03:00", timezone: Asia/Dhaka }
+    cooldown: { default-days: 14 }
+    open-pull-requests-limit: 5
+    groups:
+      actions-all:
+        applies-to: version-updates
+        patterns: ["*"]
+    labels: [dependencies, ci]
+    commit-message: { prefix: "chore(ci)" }
+
+  # The two images we build (CI image-scan): base images and the pinned tool images in them.
+  - package-ecosystem: docker
+    directories: [/apps/api, /infrastructure/docker/postgres-backup]
+    schedule: { interval: weekly, day: monday, time: "03:00", timezone: Asia/Dhaka }
+    cooldown: { default-days: 14 }
+    open-pull-requests-limit: 3
+    labels: [dependencies, infra]
+    commit-message: { prefix: "chore(docker)" }

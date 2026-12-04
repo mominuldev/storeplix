@@ -7,7 +7,9 @@
 
 FROM php:8.4-fpm-alpine AS base
 
-RUN apk add --no-cache icu-libs libpq libzip postgresql-client \
+# Phase 9d (P9D-9, CI image-scan): security fixes of the Alpine branch for packages already in the base image.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache icu-libs libpq libzip postgresql-client \
     && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS icu-dev postgresql-dev libzip-dev linux-headers \
     && docker-php-ext-install -j"$(nproc)" pdo_pgsql pgsql intl zip bcmath opcache pcntl \
     && pecl install redis \
@@ -18,6 +20,8 @@ RUN apk add --no-cache icu-libs libpq libzip postgresql-client \
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 # Phase 4: 10 MB CSV imports (upload_max_filesize 12M, post_max_size 13M, memory for 5 000-row jobs).
 COPY docker/php-uploads.ini /usr/local/etc/php/conf.d/zz-storeplix-uploads.ini
+# Phase 9d (PHASE-9D-CONTRACT §2.3, P9D-6): no X-Powered-By / PHP version banner (CI image-scan checks it).
+RUN printf 'expose_php = Off\n' > /usr/local/etc/php/conf.d/zz-storeplix-security.ini
 
 WORKDIR /var/www/html
 

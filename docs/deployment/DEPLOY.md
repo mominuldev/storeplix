@@ -148,3 +148,46 @@ times. If 5xx or p95 rise and stay up for 5 minutes → roll back ([ROLLBACK.md 
 - A release that changes `postgres` or the backup image: that is a DB VM change, done separately in a quiet window
   ([BACKUP-RESTORE.md §2.4](BACKUP-RESTORE.md#24-database-container-with-archiving)); never in the same deploy.
 - SPAs: §5. They have no deploy or rollback command until hosting is decided.
+
+## 9. Security headers and CSP (Phase 9d)
+PHASE-9D-CONTRACT §2, P9D-4, P9D-7; switches and emergencies: [SECURITY-INCIDENT.md §9](SECURITY-INCIDENT.md#9-csp-rollout-and-emergencies-p9d-4).
+
+**One env file per environment** (`/opt/storeplix/.env`) carries the names below for the API, the storefront and the SPA
+nginx, so the modes the API reports (Security page) are the ones served:
+
+| Name | Production default | Read by |
+|---|---|---|
+| `CSP_MODE_STOREFRONT` | `report-only` until the 14-day clean window, then `enforce` (PO, Change log) | storefront, API (reports) |
+| `CSP_MODE_MERCHANT`, `CSP_MODE_ADMIN` | `enforce` (CI `csp-spa` proves it) | SPA nginx, API (reports) |
+| `CSP_REPORT_SAMPLE_RATE` | `0.1` | storefront |
+| `HSTS_ENABLED` | `true` on staging/production behind HTTPS, `false` elsewhere | storefront, API, SPA nginx |
+| `PLATFORM_DOMAIN` | e.g. `storeplix.com` (platform hosts get HSTS 1 y + includeSubDomains; custom domains 90 d) | storefront, API |
+| `SPA_MEDIA_ORIGINS`, `SPA_SENTRY_ORIGINS`, `SPA_BILLING_FORM_ORIGINS` | media CDN origin; origin of the SPA Sentry DSNs; empty | SPA nginx (`img-src`, `connect-src`, `form-action`) |
+| `SPA_API_FASTCGI` | `api:9000` | SPA nginx (`/api`, `/sanctum/csrf-cookie` same-origin) |
+| `PENTEST_TOOLS_ENABLED` | `false` (staging only `true` during a pentest) | API |
+| `GITHUB_AUDIT_TOKEN`, `GITHUB_AUDIT_REPOSITORY` | fine-grained token, `actions:read` on this repo only; `owner/repo` | API (scheduler) |
+| `AUDIT_CHAIN_ENABLED` | `true` (9d-B) | API |
+
+**SPA hosts (Nginx option of Q412).** Serve the built `dist` of each SPA with the official `nginx` image and:
+`infrastructure/nginx/nginx.conf` → `/etc/nginx/nginx.conf`, `conf.d/security-headers.conf` →
+`/etc/nginx/conf.d/security-headers.conf`, `snippets/` → `/etc/nginx/snippets/`, `production/templates/` →
+`/etc/nginx/templates/` (rendered into `conf.d` at start; every variable of the table above that it names must be **set**,
+empty is fine), an empty file over `/etc/nginx/conf.d/default.conf`, the builds at `/usr/share/storeplix/merchant-dashboard`
+and `/usr/share/storeplix/super-admin`. It listens on `:8080` behind the TLS terminator. Check after a change:
+```bash
+curl -sI -H 'Host: app.<platform domain>' http://127.0.0.1:8080/ | grep -iE 'content-security|strict-transport|permissions-policy|x-frame'
+```
+If another host is chosen (Cloudflare Pages), it must send exactly the headers CI `security-headers` asserts for the
+production SPA; the CSP then has no env switch and changes by deploy.
+
+**Storefront** (set by Next's `proxy.ts`, not nginx; policy and per-provider tracking hosts live in
+`apps/storefront/lib/csp.ts`): `report-only` sends `Content-Security-Policy-Report-Only: <full policy>` **plus** an enforced
+`Content-Security-Policy` carrying only `frame-ancestors …` and `script-src-attr 'nonce-…'` (blocks inline event-handler
+attributes; lets Next find the nonce); `enforce` sends one full `Content-Security-Policy`. `upgrade-insecure-requests` is
+left out in report-only and on `*.localhost`. HSTS needs `HSTS_ENABLED=true` **and** `TRUSTED_PROXY=true` (only then does
+`X-Forwarded-Proto` from our nginx count). nginx's `storefront.conf` adds no security header (it only hides
+`X-Powered-By`), so there is never a second copy.
+
+**API / storefront hosts:** `conf.d/api.conf`, `spa.conf` (local only) and `storefront.conf` need
+`conf.d/security-headers.conf` mounted with them (the whole `conf.d` directory, as in `docker-compose.yml`). nginx adds the
+shared headers only when the upstream sent none, and hides `X-Powered-By`; the API image runs with `expose_php=Off`.

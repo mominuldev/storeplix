@@ -42,7 +42,9 @@ ARG PGBACKREST_VERSION=2.60.0
 LABEL org.opencontainers.image.title="storeplix-postgres-backup" \
       org.opencontainers.image.description="PostgreSQL 16 + pgBackRest ${PGBACKREST_VERSION} (Store Plix Phase 9b)"
 
+# Phase 9d (P9D-9, CI image-scan): take the Alpine branch's security fixes for packages already in the base image too.
 RUN set -eux; \
+    apk upgrade --no-cache; \
     apk add --no-cache bash curl jq openssl su-exec tini tzdata \
         lz4-libs zstd-libs libbz2 libxml2 zlib; \
     if ! ls /usr/local/lib/libpq.so.5* >/dev/null 2>&1; then apk add --no-cache libpq; fi; \

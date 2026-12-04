@@ -45,7 +45,13 @@ net.createServer((socket) => {
       data = data.subarray(size);
       if (type === 4) params = Buffer.concat([params, body]); // FCGI_PARAMS
       if (type === 5 && body.length === 0) { // end of FCGI_STDIN: answer
-        const text = `Content-Type: application/json\r\n\r\n${JSON.stringify(parse(params))}\n`;
+        // Phase 9d (CI `security-headers`): like php-fpm with expose_php=On it always sends X-Powered-By (nginx must hide
+        // it), and it adds the response headers named in the request header `X-Echo-Headers: Name: value || Name: value`,
+        // so the "nginx adds a header only when the upstream sent none" rule can be checked.
+        const p = parse(params);
+        const extra = (p.HTTP_X_ECHO_HEADERS || '').split('||').map((h) => h.trim()).filter((h) => /^[A-Za-z-]+: [^\r\n]+$/.test(h));
+        const head = ['X-Powered-By: PHP/8.4.0', ...extra].map((h) => `${h}\r\n`).join('');
+        const text = `${head}Content-Type: application/json\r\n\r\n${JSON.stringify(p)}\n`;
         socket.write(record(6, id, Buffer.from(text)));
         socket.write(record(6, id, Buffer.alloc(0)));
         socket.end(record(3, id, Buffer.alloc(8)));

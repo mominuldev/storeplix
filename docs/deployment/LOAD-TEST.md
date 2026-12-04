@@ -78,11 +78,10 @@ shares the same CPUs, k6 included: a failed threshold locally is a hint, a pass 
 here changes a rate limit.
 
 `LOAD_API_OPTIMIZE` stays **off** (default `false`). It runs `php artisan optimize` (config + route + event + view
-caches) before php-fpm. The API confirms route caching is safe, but **config caching is not**: `bootstrap/app.php`
-reads `env('TRUSTED_PROXIES')` directly, and a value that exists only in a `.env` file is not read once the config is
-cached. Turn it on only where `TRUSTED_PROXIES` is a real process environment variable (in this profile it is, through
-`x-api-env`), and say so in the result; never compare an optimized run with an unoptimized one as if they were the same.
-Production: RUNBOOK §4.1 (same rule).
+caches) before php-fpm. Since Phase 9d (P9D-10) `TRUSTED_PROXIES` is read through `config/trustedproxy.php`, so
+config caching keeps it (before 9d, `bootstrap/app.php` read `env()` directly and lost it). Say in the result whether a
+run was optimized; never compare an optimized run with an unoptimized one as if they were the same. Production:
+RUNBOOK §4.1.
 
 PHP extension GD is not in the API image (apps/api/Dockerfile, API-owned, out of scope for 9c): image resizing is not
 exercised by the load stack.

@@ -34,9 +34,12 @@ jobs:
       replica: ${{ steps.filter.outputs.replica }}
       cache: ${{ steps.filter.outputs.cache }}
       load: ${{ steps.filter.outputs.load }}
+      headers: ${{ steps.filter.outputs.headers }}
+      spa_csp: ${{ steps.filter.outputs.spa_csp }}
+      images: ${{ steps.filter.outputs.images }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
         with:
           filters: |
@@ -103,6 +106,27 @@ jobs:
               - 'infrastructure/nginx/**'
               - 'docker-compose.yml'
               - '.github/workflows/ci.yml'
+            # Phase 9d (PHASE-9D-CONTRACT §8): nginx security headers / SPA CSP and the two images we build.
+            headers:
+              - 'infrastructure/nginx/**'
+              - 'docker-compose.yml'
+              - '.github/workflows/ci.yml'
+            spa_csp:
+              - 'apps/merchant-dashboard/**'
+              - 'apps/super-admin/**'
+              - 'packages/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'infrastructure/nginx/**'
+              - 'tests/e2e/package.json'
+              - 'tests/e2e/pnpm-lock.yaml'
+              - '.github/workflows/ci.yml'
+            images:
+              - 'apps/api/**'
+              - 'infrastructure/docker/**'
+              - 'infrastructure/backup/**'
+              - '.github/workflows/ci.yml'
 
   # Runs when either side of the theme schema changes, so a packages/themes-only change can't skip the
   # PHP parity/sync checks (the `api` job is filtered on apps/api/** only).
@@ -112,7 +136,7 @@ jobs:
     if: needs.changes.outputs.themes == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Byte-identical copy check that can never be skipped (ThemeSchemaSyncTest skips when
       # packages/themes is absent; here it is always present).
       - name: resources/themes mirrors packages/themes
@@ -120,8 +144,8 @@ jobs:
           for e in registry.json fonts.json modern-commerce fixtures; do
             diff -r "packages/themes/$e" "apps/api/resources/themes/$e"
           done
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: pnpm
@@ -130,7 +154,7 @@ jobs:
         run: pnpm --filter @storeplix/themes test
       - name: storefront Zod parity (valid fixtures resolve, invalid never throw)
         run: pnpm --filter @storeplix/storefront exec vitest run tests/theme.test.ts
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, pdo_sqlite, bcmath, zip
@@ -169,9 +193,9 @@ jobs:
       QUEUE_CONNECTION: sync
       SESSION_DRIVER: array
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, pdo_sqlite, pdo_pgsql, redis, bcmath, zip
@@ -182,7 +206,7 @@ jobs:
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -560,8 +584,8 @@ jobs:
       # that isn't running here. Empty URL = the job skips (RevalidateStorefront: "not_configured").
       STOREFRONT_REVALIDATE_URL: ''
     steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, pdo_pgsql, redis, bcmath, zip, pcntl, posix
@@ -570,7 +594,7 @@ jobs:
       - name: Composer cache dir
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -941,8 +965,8 @@ jobs:
       QUEUE_CONNECTION: sync
       SESSION_DRIVER: array
     steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, pdo_pgsql, redis, bcmath, zip, pcntl, posix
@@ -952,7 +976,7 @@ jobs:
       - name: Composer cache dir
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -1246,7 +1270,7 @@ jobs:
             echo "::warning::no 'checkout-perf' test yet: the §12 checkout p95 < 300 ms budget is not verified (QA phase-5a F-M3)"
           fi
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: perf-junit
           path: apps/api/build/*.xml
@@ -1312,8 +1336,8 @@ jobs:
       SESSION_DRIVER: array
       STOREFRONT_REVALIDATE_URL: ''
     steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, pdo_pgsql, redis, bcmath, zip, pcntl, posix
@@ -1323,7 +1347,7 @@ jobs:
       - name: Composer cache dir
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -1666,7 +1690,7 @@ jobs:
         if: matrix.part == 'core'
         run: '"$RUNNER_TEMP/run-group.sh" checkout-perf strict --group=checkout-perf'
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: rls-junit-${{ matrix.part }}
           path: apps/api/build/*.xml
@@ -1678,15 +1702,15 @@ jobs:
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4   # version from root package.json "packageManager"
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1   # v4.3.0; version from root package.json "packageManager"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Next.js build cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: apps/storefront/.next/cache
           key: next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/storefront/**/*.ts', 'apps/storefront/**/*.tsx') }}
@@ -1736,7 +1760,7 @@ jobs:
       GOTENBERG_USERNAME: ci
       GOTENBERG_PASSWORD: ci-gotenberg
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Service containers can't override the command, and basic auth needs --api-enable-basic-auth.
       - name: Start Gotenberg (pinned, basic auth)
         working-directory: .
@@ -1754,7 +1778,7 @@ jobs:
           [ "$code" = 401 ] || { echo "::error::Gotenberg accepted a request without basic auth (${code})"; exit 1; }
       - name: poppler-utils (pdffonts, pdftotext, pdfinfo)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, pdo_sqlite, bcmath, zip, gd
@@ -1764,7 +1788,7 @@ jobs:
       - name: Composer cache dir
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -1801,7 +1825,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Pinned images from docker-compose.yml
         id: images
         run: |
@@ -2010,7 +2034,7 @@ jobs:
       # The network the lab's repository is on; restore-drill.sh never guesses one.
       DRILL_DOCKER_NETWORK: storeplix_default
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: shellcheck infrastructure/backup/*.sh + tests
         working-directory: infrastructure/backup
         run: |
@@ -2109,7 +2133,7 @@ jobs:
           docker compose run --rm --no-deps -T -v "$PWD/infrastructure/backup/tests:/t:ro" backup-s3-init bash -c \
             'bash /t/argv-shims.sh install /tmp/s && ARGV_LOG=/tmp/a.log PATH=/tmp/s:$PATH backup-s3-init.sh \
               && bash /t/argv-shims.sh check /tmp/a.log PGBACKREST_REPO1_S3_KEY PGBACKREST_REPO1_S3_KEY_SECRET'
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, pdo_pgsql, pdo_sqlite, redis, bcmath, zip, pcntl, posix
@@ -2120,7 +2144,7 @@ jobs:
         id: composer-cache
         working-directory: apps/api
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -2452,7 +2476,7 @@ jobs:
       STOREPLIX_OWNER_PASSWORD: ci-replica-owner-1a7c
       STOREPLIX_ADMIN_PASSWORD: ci-replica-admin-8f42
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: shellcheck infrastructure/replica
         run: |
           shellcheck --version | head -2
@@ -2536,7 +2560,7 @@ jobs:
       SESSION_DRIVER: array
       STOREFRONT_REVALIDATE_URL: ''
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Start the replica profile (own primary + standby)
         working-directory: .
         run: docker compose --profile replica up -d --wait --wait-timeout 300 postgres-replica-primary postgres-replica
@@ -2554,7 +2578,7 @@ jobs:
             echo "${svc}: roles/app-bypass = ${r}"
             [ "$r" = "3/0" ] || { echo "::error::${svc}: app roles missing or storeplix_app can bypass RLS"; exit 1; }
           done
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, pdo_pgsql, redis, bcmath, zip, pcntl, posix
@@ -2564,7 +2588,7 @@ jobs:
       - name: Composer cache dir
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -2629,7 +2653,7 @@ jobs:
       REDIS_CACHE_OPS_PASSWORD: ci-cache-ops-password-71d0e95f
       REDIS_CACHE_MAXMEMORY: 8mb
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: shellcheck infrastructure/redis-cache
         run: shellcheck -x infrastructure/redis-cache/*.sh infrastructure/redis-cache/tests/*.sh
       - name: compose profile (storefront-cache) is isolated, 127.0.0.1 only, pinned image
@@ -2651,8 +2675,8 @@ jobs:
           COMPOSE: docker compose --profile storefront-cache
       # SF's shared-cache tests against this real, ACL'd Redis as the `storefront` user (the file skips without the URL,
       # so here a skip fails the job). Proves the handler's commands and key names fit the ACL.
-      - uses: pnpm/action-setup@v4   # version from root package.json "packageManager"
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1   # v4.3.0; version from root package.json "packageManager"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: pnpm
@@ -2698,7 +2722,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: shellcheck infrastructure/loadtest
         run: shellcheck -x infrastructure/loadtest/*.sh
       - name: compose profile (loadtest) is isolated, internal back end, fakes only, pinned images
@@ -2746,14 +2770,227 @@ jobs:
           docker run --rm --network none -v "$PWD/tests/load:/load:ro" -w /load "${{ steps.images.outputs.node }}" \
             node --test 'test/*.test.mjs'
 
+  # ------------------------------------------------------------------------------------------------------------------
+  # Phase 9d (PHASE-9D-CONTRACT §3, §8; P9D-8, P9D-9; S389, S392 – S396). Tool images are pinned by version + digest and
+  # were released >= 14 days before they were pinned (gitleaks v8.30.1: 2026-03-21, Trivy 0.76.2: 2026-11-05,
+  # composer 2.11.1: 2026-11-06). Dependabot keeps them and the action SHAs current.
+
+  # Advisories in production dependencies (High/Critical) and dev dependencies (Critical) fail the build unless a dated
+  # exception in .github/security/audit-exceptions.yml covers them (expired or malformed exceptions fail too). Runs on
+  # every PR: new advisories appear without any change here. Same script as security-scheduled.yml.
+  deps-audit:
+    name: deps-audit (composer + pnpm advisories, exceptions)
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSER_IMAGE: composer:2.11.1@sha256:8de2184c6de224f4689e8f80ed5f5edaf0030b6b8b7839a22a2bcb6722ac87d0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Exceptions file (format, owner, reason, expiry <= 30 days)
+        run: python3 .github/security/dependency-audit.py check-exceptions --exceptions .github/security/audit-exceptions.yml
+      - name: composer audit --locked (apps/api)
+        id: composer
+        run: |
+          t0=$(date +%s)
+          # Exit code is non-zero when advisories exist; the report step decides. No JSON = audit failed (fail closed).
+          docker run --rm -v "$PWD/apps/api/composer.json:/app/composer.json:ro" -v "$PWD/apps/api/composer.lock:/app/composer.lock:ro" \
+            -w /app -e COMPOSER_HOME=/tmp/composer "$COMPOSER_IMAGE" \
+            composer audit --locked --format=json --abandoned=ignore --no-interaction > "$RUNNER_TEMP/composer-audit.json" || true
+          echo "seconds=$(( $(date +%s) - t0 ))" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: pnpm audit (production only, and all) at the workspace root
+        id: pnpm
+        run: |
+          t0=$(date +%s)
+          pnpm audit --prod --json > "$RUNNER_TEMP/pnpm-prod.json" || true
+          pnpm audit --json > "$RUNNER_TEMP/pnpm-all.json" || true
+          echo "seconds=$(( $(date +%s) - t0 ))" >> "$GITHUB_OUTPUT"
+      - name: Gate (High/Critical prod, Critical dev) + dependency-audit.json
+        run: |
+          python3 .github/security/dependency-audit.py report --gate \
+            --composer-audit "$RUNNER_TEMP/composer-audit.json" --composer-lock apps/api/composer.lock \
+            --pnpm-prod "$RUNNER_TEMP/pnpm-prod.json" --pnpm-all "$RUNNER_TEMP/pnpm-all.json" \
+            --composer-seconds "${{ steps.composer.outputs.seconds }}" --pnpm-seconds "${{ steps.pnpm.outputs.seconds }}" \
+            --exceptions .github/security/audit-exceptions.yml --out "$RUNNER_TEMP/dependency-audit.json" \
+            --run-id "${{ github.run_id }}" --commit "${{ github.sha }}" --summary "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # Not `dependency-audit`: the API pulls that name from security-scheduled.yml only (P9D-24).
+          name: dependency-audit-ci
+          path: ${{ runner.temp }}/dependency-audit.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # gitleaks over the commits of this PR (push: the pushed range; workflow_dispatch: full history). .gitleaks.toml
+  # extends the default rules and allowlists only the DEV-ONLY defaults named in SECURITY §4, by exact value;
+  # .github/security/.gitleaksignore lists the fingerprints of the historic test-fixture findings triaged in 9d-A.
+  # Findings are redacted in the log.
+  secrets-scan:
+    name: secrets-scan (gitleaks, PR commits)
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: gitleaks git (commit range)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: |
+          case "$EVENT" in
+            pull_request) range="${PR_BASE}..${PR_HEAD}" ;;
+            push)
+              if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then range="${PUSH_BEFORE}..${PUSH_AFTER}"
+              else range="HEAD~1..HEAD"; fi ;;
+            *) range="" ;;   # workflow_dispatch: the whole history (the one-off 9d-A full scan, P9D-9)
+          esac
+          echo "scanning: ${range:-full history}"
+          docker run --rm -v "$PWD:/repo" -w /repo --entrypoint sh "$GITLEAKS_IMAGE" -c \
+            'git config --global --add safe.directory /repo && gitleaks git --config /repo/.gitleaks.toml --gitleaks-ignore-path /repo/.github/security/.gitleaksignore --redact --no-banner --exit-code 1 --log-opts="$0" /repo' \
+            "$range"
+
+  # Both images we build, scanned for OS and language packages: fails on High/Critical with a fix available.
+  # Also proves expose_php=Off in the API image (no X-Powered-By, §2.3).
+  image-scan:
+    name: image-scan (Trivy, storeplix-api + storeplix-postgres-backup)
+    needs: changes
+    if: needs.changes.outputs.images == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build storeplix-api (target app) and storeplix-postgres-backup
+        run: |
+          docker build --target app -t storeplix-api:ci apps/api
+          docker build -f infrastructure/docker/postgres-backup/Dockerfile -t storeplix-postgres-backup:ci infrastructure
+      - name: expose_php is Off in the API image
+        run: |
+          v=$(docker run --rm --entrypoint php storeplix-api:ci -r 'echo var_export(ini_get("expose_php"), true);')
+          echo "expose_php=${v}"
+          case "$v" in "''"|"'0'"|"'Off'"|"'off'") ;; *) echo "::error::expose_php must be Off (got ${v})"; exit 1 ;; esac
+      - name: Trivy vulnerability DB cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/trivy-cache
+          key: trivy-db-${{ github.run_id }}
+          restore-keys: trivy-db-
+      - name: Trivy (HIGH,CRITICAL, fixable only)
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          fail=0
+          for img in storeplix-api:ci storeplix-postgres-backup:ci; do
+            echo "::group::trivy ${img}"
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+              "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress \
+              --timeout 10m "$img" || { echo "::error::${img}: fixable High/Critical vulnerabilities"; fail=1; }
+            echo "::endgroup::"
+          done
+          exit $fail
+
+  # The nginx surfaces with their exact header set (shared set once, no X-Powered-By, upstream values kept without
+  # duplicates, SPA CSP / Report-Only / Reporting-Endpoints per CSP_MODE_*, HSTS rules), on nginx's own 404/413/502 too.
+  # php-fpm is the tests/fcgi-echo.js stand-in. Storefront (Next) and API middleware headers are tested by SF Vitest /
+  # API Pest and QA's phase9d-headers.spec.ts.
+  security-headers:
+    name: security-headers (nginx API, dev SPA, production SPA per CSP mode)
+    needs: changes
+    if: needs.changes.outputs.headers == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Pinned images from docker-compose.yml
+        id: images
+        run: |
+          img() { awk -v s="  $1:" '$0 == s { f = 1; next } f && /^    image:/ { print $2; exit }' docker-compose.yml; }
+          echo "nginx=$(img nginx-load)" >> "$GITHUB_OUTPUT"
+      - name: Header matrix
+        run: |
+          python3 infrastructure/nginx/tests/security-headers.py --prefix sp9d-ci-sh \
+            --nginx-image "${{ steps.images.outputs.nginx }}" \
+            --node-image node:24.22.3-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
+
+  # The BUILT SPAs served through nginx with the production snippet in enforce mode; Chromium over sign-in and the main
+  # routes per SPA must raise zero securitypolicyviolation events (S389). The report is uploaded for WEB / ADMIN.
+  csp-spa:
+    name: csp-spa (built SPAs, enforce, zero CSP violations)
+    needs: changes
+    if: needs.changes.outputs.spa_csp == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build both SPAs (production, same-origin API)
+        env:
+          VITE_API_URL: ''
+        run: pnpm --filter '@storeplix/merchant-dashboard...' --filter '@storeplix/super-admin...' -r --if-present run build
+      - name: Install Playwright (tests/e2e)
+        working-directory: tests/e2e
+        run: npm install --no-audit --no-fund && npx playwright install --with-deps chromium
+      - name: Serve dist through nginx (production templates, CSP_MODE_*=enforce)
+        run: |
+          img=$(awk '$0 == "  nginx-load:" { f = 1; next } f && /^    image:/ { print $2; exit }' docker-compose.yml)
+          : > "$RUNNER_TEMP/empty.conf"
+          docker run -d --name sp9d-ci-csp -p 127.0.0.1:18080:8080 \
+            -e CSP_MODE_MERCHANT=enforce -e CSP_MODE_ADMIN=enforce -e HSTS_ENABLED=false \
+            -e SPA_MEDIA_ORIGINS= -e SPA_SENTRY_ORIGINS= -e SPA_BILLING_FORM_ORIGINS= -e SPA_API_FASTCGI=api:9000 \
+            -v "$PWD/infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$RUNNER_TEMP/empty.conf:/etc/nginx/conf.d/default.conf:ro" \
+            -v "$PWD/infrastructure/nginx/conf.d/security-headers.conf:/etc/nginx/conf.d/security-headers.conf:ro" \
+            -v "$PWD/infrastructure/nginx/snippets:/etc/nginx/snippets:ro" \
+            -v "$PWD/infrastructure/nginx/production/templates:/etc/nginx/templates:ro" \
+            -v "$PWD/apps/merchant-dashboard/dist:/usr/share/storeplix/merchant-dashboard:ro" \
+            -v "$PWD/apps/super-admin/dist:/usr/share/storeplix/super-admin:ro" "$img"
+          for _ in $(seq 1 30); do curl -s -o /dev/null -H 'Host: app.localhost' http://127.0.0.1:18080/ && break; sleep 1; done
+          docker exec sp9d-ci-csp nginx -t
+      - name: Playwright smoke (zero securitypolicyviolation)
+        env:
+          MERCHANT_URL: http://app.localhost:18080
+          ADMIN_URL: http://admin.localhost:18080
+          PLAYWRIGHT_FROM: tests/e2e
+          CSP_SPA_REPORT: ${{ runner.temp }}/csp-spa-report.json
+        run: node infrastructure/nginx/tests/csp-spa-smoke.mjs
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: csp-spa-report
+          path: ${{ runner.temp }}/csp-spa-report.json
+          retention-days: 14
+          if-no-files-found: ignore
+      - if: always()
+        name: Clean up
+        run: |
+          docker logs sp9d-ci-csp 2>&1 | tail -20 || true
+          docker rm -f sp9d-ci-csp >/dev/null 2>&1 || true
+
   # Single required status for branch protection.
   ci-ok:
     if: always()
-    needs: [changes, api, api-postgres, api-perf, api-rls, api-documents, web, themes, observability-config, backup-restore, replica-standby, replica-api, storefront-cache, load-scripts]
+    needs: [changes, api, api-postgres, api-perf, api-rls, api-documents, web, themes, observability-config, backup-restore, replica-standby, replica-api, storefront-cache, load-scripts, deps-audit, secrets-scan, image-scan, security-headers, csp-spa]
     runs-on: ubuntu-latest
     steps:
       - name: Verify job results
         run: |
-          for r in "${{ needs.changes.result }}" "${{ needs.api.result }}" "${{ needs.api-postgres.result }}" "${{ needs.api-perf.result }}" "${{ needs.api-rls.result }}" "${{ needs.api-documents.result }}" "${{ needs.web.result }}" "${{ needs.themes.result }}" "${{ needs.observability-config.result }}" "${{ needs.backup-restore.result }}" "${{ needs.replica-standby.result }}" "${{ needs.replica-api.result }}" "${{ needs.storefront-cache.result }}" "${{ needs.load-scripts.result }}"; do
+          for r in "${{ needs.changes.result }}" "${{ needs.api.result }}" "${{ needs.api-postgres.result }}" "${{ needs.api-perf.result }}" "${{ needs.api-rls.result }}" "${{ needs.api-documents.result }}" "${{ needs.web.result }}" "${{ needs.themes.result }}" "${{ needs.observability-config.result }}" "${{ needs.backup-restore.result }}" "${{ needs.replica-standby.result }}" "${{ needs.replica-api.result }}" "${{ needs.storefront-cache.result }}" "${{ needs.load-scripts.result }}" "${{ needs.deps-audit.result }}" "${{ needs.secrets-scan.result }}" "${{ needs.image-scan.result }}" "${{ needs.security-headers.result }}" "${{ needs.csp-spa.result }}"; do
             case "$r" in success|skipped) ;; *) echo "job result: $r"; exit 1 ;; esac
           done

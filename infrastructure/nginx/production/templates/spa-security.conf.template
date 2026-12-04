@@ -1,0 +1,70 @@
+# Phase 9d (PHASE-9D-CONTRACT §2.2, §2.6, P9D-3, P9D-4, P9D-7): production SPA CSP + HSTS, http level.
+# Rendered by the official nginx image's template step (/docker-entrypoint.d/20-envsubst-on-templates.sh):
+# /etc/nginx/templates/*.template → /etc/nginx/conf.d/*.conf, substituting ONLY environment variables that are set.
+# Every variable below must therefore be set (empty is fine) — an unset one stays in the file as a literal dollar-brace reference (CI
+# `security-headers` fails on that). Used through snippets/spa-security-headers.conf.
+#
+#   CSP_MODE_MERCHANT / CSP_MODE_ADMIN   off | report-only | enforce. Empty or anything else = enforce (fail closed).
+#                                        Same names the API reads, so its reported modes match what is served (§5.3).
+#   HSTS_ENABLED                         true = Strict-Transport-Security on the SPA hosts (never on *.localhost).
+#   SPA_MEDIA_ORIGINS                    img-src additions, space separated (media CDN), e.g. https://media.storeplix.com
+#   SPA_SENTRY_ORIGINS                   connect-src additions (origin of the SPA Sentry DSNs), e.g. https://o1.ingest.sentry.io
+#   SPA_BILLING_FORM_ORIGINS             form-action additions (hosts a billing form POSTs to; redirects need none)
+
+map $host $sp_spa_app {
+    default         merchant;
+    "~^admin\."     admin;
+}
+
+map "$sp_spa_app:${CSP_MODE_MERCHANT}:${CSP_MODE_ADMIN}" $sp_spa_csp_mode {
+    "~^merchant:off:"               off;
+    "~^merchant:report-only:"       report-only;
+    "~^admin:[^:]*:off$"            off;
+    "~^admin:[^:]*:report-only$"    report-only;
+    default                         enforce;
+}
+
+# The two policies differ only in frame-src (merchant frames the storefront preview on any shop domain) and the report
+# surface. script-src 'self' only: Vite production builds emit no inline script (S389).
+map $sp_spa_app $sp_spa_policy {
+    merchant "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: ${SPA_MEDIA_ORIGINS}; connect-src 'self' ${SPA_SENTRY_ORIGINS}; frame-src https:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self' ${SPA_BILLING_FORM_ORIGINS}; frame-ancestors 'none'; upgrade-insecure-requests; report-uri /api/v1/csp-reports?app=merchant; report-to csp";
+    admin    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: ${SPA_MEDIA_ORIGINS}; connect-src 'self' ${SPA_SENTRY_ORIGINS}; frame-src 'none'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self' ${SPA_BILLING_FORM_ORIGINS}; frame-ancestors 'none'; upgrade-insecure-requests; report-uri /api/v1/csp-reports?app=admin; report-to csp";
+}
+
+# API answers proxied through the SPA host (/api, /sanctum) carry Laravel's own CSP; never add a second one.
+map "$upstream_http_content_security_policy$upstream_http_content_security_policy_report_only" $sp_spa_upstream_csp {
+    ""      no;
+    default yes;
+}
+
+map "$sp_spa_upstream_csp:$sp_spa_csp_mode" $sp_spa_csp {
+    "no:enforce"        $sp_spa_policy;
+    default             "";
+}
+
+map "$sp_spa_upstream_csp:$sp_spa_csp_mode" $sp_spa_csp_report_only {
+    "no:report-only"    $sp_spa_policy;
+    default             "";
+}
+
+map "$sp_spa_upstream_csp:$sp_spa_csp_mode:$sp_spa_app" $sp_spa_reporting_endpoints {
+    "~^no:off:"                 "";
+    "~^no:[^:]+:merchant$"      'csp="/api/v1/csp-reports?app=merchant"';
+    "~^no:[^:]+:admin$"         'csp="/api/v1/csp-reports?app=admin"';
+    default                     "";
+}
+
+# P9D-7: platform hosts get one year + includeSubDomains, no preload (Q434). Never on localhost / *.localhost, never a
+# second copy when the upstream already sent one. Browsers ignore HSTS received over plain HTTP anyway.
+map "${HSTS_ENABLED}|$host|$upstream_http_strict_transport_security" $sp_spa_hsts {
+    "~^true\|localhost\|"           "";
+    "~^true\|[^|]*\.localhost\|"    "";
+    "~^true\|[^|]+\|$"              "max-age=31536000; includeSubDomains";
+    default                         "";
+}
+
+# Built SPA per host (production/templates/spa.conf.template). Paths are fixed inside the container.
+map $sp_spa_app $sp_spa_root {
+    merchant    /usr/share/storeplix/merchant-dashboard;
+    admin       /usr/share/storeplix/super-admin;
+}

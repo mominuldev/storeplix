@@ -227,6 +227,19 @@ x-api-env: &api-env
   # shared with the backup host (postgres-pitr / backup-reporter below). Empty → those routes answer 404.
   # BACKUPS_MONITORED is deliberately not mapped here (set it in apps/api/.env to demo the Backups card).
   BACKUP_REPORT_TOKEN: ${BACKUP_REPORT_TOKEN:-}
+  # Phase 9d (PHASE-9D §5.3). CSP per surface (off | report-only | enforce): the API only REPORTS these modes (Security
+  # page); the storefront (below) and the production SPA nginx (infrastructure/nginx/production) apply them, so every
+  # environment sets them once for all three. Locally the SPAs run on Vite (dev policy in conf.d/spa.conf).
+  CSP_MODE_STOREFRONT: ${CSP_MODE_STOREFRONT:-report-only}
+  CSP_MODE_MERCHANT: ${CSP_MODE_MERCHANT:-enforce}
+  CSP_MODE_ADMIN: ${CSP_MODE_ADMIN:-enforce}
+  CSP_REPORT_SAMPLE_RATE: ${CSP_REPORT_SAMPLE_RATE:-0.1}
+  HSTS_ENABLED: ${HSTS_ENABLED:-false}         # never true locally (no HTTPS; *.localhost never gets HSTS)
+  PENTEST_TOOLS_ENABLED: ${PENTEST_TOOLS_ENABLED:-false}
+  # Empty token = no dependency-audit pull ("No dependency audit yet"). Fine-grained, actions:read on this repo only.
+  GITHUB_AUDIT_TOKEN: ${GITHUB_AUDIT_TOKEN:-}
+  GITHUB_AUDIT_REPOSITORY: ${GITHUB_AUDIT_REPOSITORY:-}
+  AUDIT_CHAIN_ENABLED: ${AUDIT_CHAIN_ENABLED:-true}   # 9d-B; false = sealer/verifier no-op (emergencies only)
   OBSERVABILITY_API_READY_URL: ${OBSERVABILITY_API_READY_URL:-http://nginx:8000/api/v1/health/ready}
   OBSERVABILITY_STOREFRONT_HEALTH_URL: ${OBSERVABILITY_STOREFRONT_HEALTH_URL:-http://storefront:3010/api/health}
   OBSERVABILITY_MERCHANT_DASHBOARD_URL: ${OBSERVABILITY_MERCHANT_DASHBOARD_URL:-http://merchant-dashboard:5183/}
@@ -821,6 +834,10 @@ services:
       NEXT_PUBLIC_SENTRY_DSN: ${STOREFRONT_SENTRY_DSN:-}
       SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-local}
       NEXT_PUBLIC_APP_RELEASE: ${GIT_SHA:-dev}
+      # Phase 9d (PHASE-9D §2.1, §2.6, §5.3): same values as the API reports (x-api-env above).
+      CSP_MODE_STOREFRONT: ${CSP_MODE_STOREFRONT:-report-only}
+      CSP_REPORT_SAMPLE_RATE: ${CSP_REPORT_SAMPLE_RATE:-0.1}
+      HSTS_ENABLED: ${HSTS_ENABLED:-false}
     ports:
       - "${STOREFRONT_PORT:-3010}:3010"
     healthcheck:
@@ -1482,6 +1499,7 @@ services:
       - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./infrastructure/nginx/conf.d/api.conf:/etc/nginx/conf.d/api.conf:ro
       - ./infrastructure/nginx/conf.d/metrics.conf:/etc/nginx/conf.d/metrics.conf:ro
+      - ./infrastructure/nginx/conf.d/security-headers.conf:/etc/nginx/conf.d/security-headers.conf:ro   # Phase 9d ($sp_h_*)
       # No copy of apps/api/public: every API path goes to php-fpm (which has the code); only media is static here.
       - load_api_storage:/var/www/html/public/storage:ro
     networks: [load, load-edge]
