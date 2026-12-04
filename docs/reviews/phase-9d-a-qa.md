@@ -19,6 +19,36 @@ Everything else in 9d-A passes locally:
 
 Re-gate needs only P9DA-QA-1 fixed, then `phase9d-headers` re-run in both modes.
 
+## Re-gate (2026-12-05, after `8fd781a`, `dd1ed0b`, `525702f`) — **PASS** for the 9d-A rows
+
+**Verdict: PASS** (AC 1, 2, 8 pass; AC 3 and 4 unchanged: partial / open for the reasons in §3 and §5, none of them a
+9d-A code defect). The original gate below stays as it was (FAIL on P9DA-QA-1).
+
+| ID | Status | Commit | Verified by |
+|---|---|---|---|
+| P9DA-QA-1 | **fixed** | `8fd781a` | `lib/zod.ts` sets `config({ jitless: true })`; all storefront imports go through it (lint rule). Fresh production build: the `Function("")` probe is still in the chunk but no longer runs. `phase9d-headers` zero-violation walk (cart, checkout, thank-you, track, Meta shop) and the framed preview pass in both modes |
+| P9DA-QA-2 | **fixed** | `dd1ed0b` | Spec test "API headers over HTTP/1.0" (raw HTTP/1.0 `/auth/me` → `no-store`) passes in all 5 runs; Pest test per main session |
+| P9DA-QA-3 | **fixed** | `525702f` | Report-only header of both SPAs has no `upgrade-insecure-requests` (curl); `csp-spa-smoke` in report-only: 0 violations, 0 CSP console messages, 0 page errors for merchant (16 steps) and admin (13 steps), ×2; spec SPA tests pass with nginx in report-only |
+
+Runs (same local stack as §2, storefront rebuilt with `next build` on the new tree, nginx template re-copied):
+
+| Check | Result |
+|---|---|
+| `phase9d-headers`, `SF_CSP_MODE=report-only` ×2 (SPAs enforce) | **10/10, 10/10** |
+| `phase9d-headers`, `SF_CSP_MODE=enforce` ×2 (SPAs enforce) | **10/10, 10/10** (after the spec fix below; the first enforce run was 9/10 on that assertion) |
+| `phase9d-headers`, SF report-only + SPAs report-only | 10/10 |
+| `csp-spa-smoke.mjs`, both SPAs report-only ×2 | 0 violations, 0 console, 0 page errors. The script exits 1 by design in report-only ("document CSP is not the enforced production policy"): it is the enforce-mode CI check |
+| Playwright `phase9a-` `phase9b-` `phase9c-` | 53 passed, 2 skipped (`phase9c-cache`: no `loadtest` stack); the earlier N2 flake did not recur |
+
+**Spec fix (QA, `tests/e2e/specs/phase9d-headers.spec.ts`, preview test).** The final check "without the preview
+cookie the page is never frameable" matched `^frame-ancestors 'none'`. That only holds in report-only, where the
+enforced header is the short amendment policy; in enforce `frame-ancestors` is at the end of the full policy. It was
+never reached before because QA-1 failed the test earlier. Now it parses the policy (`frame-ancestors` = `'none'`)
+and also checks `X-Frame-Options: DENY`. Test defect only, no app finding.
+
+Not re-run: Pest full suite and Vitest (main session reports Vitest 734 passed and the new Pest test), ZAP, dependency
+audits, gitleaks, pentest tools (no change in those areas).
+
 ## 0. Findings
 
 Severity: High = isolation or data loss, a secret leak, or a check that can't catch a regression (PENTEST-FINDINGS

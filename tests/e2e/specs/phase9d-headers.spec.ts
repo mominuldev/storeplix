@@ -353,7 +353,9 @@ test.describe(`storefront (${SF_MODE})`, () => {
     expect(v, v.join('\n')).toEqual([]);
     // the same page without the preview cookie is never frameable
     const plainHome = await raw(SF_PORT, `${plain.localHost}:${SF_PORT}`, '/');
-    expect(h1(plainHome.headers, 'content-security-policy')).toMatch(/^frame-ancestors 'none'/);
+    // report-only: the enforced header is the short `frame-ancestors …; script-src-attr …` one; enforce: the full policy
+    expect(parsePolicy(h1(plainHome.headers, 'content-security-policy')).get('frame-ancestors')).toEqual(["'none'"]);
+    expect(h1(plainHome.headers, 'x-frame-options')).toBe('DENY');
   });
 
   test('CSP report route: 204, 413 (length and chunked), forwards → hourly count after flush, nothing identifying stored', async () => {
