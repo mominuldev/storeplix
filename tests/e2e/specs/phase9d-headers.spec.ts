@@ -457,12 +457,10 @@ test.describe('API headers', () => {
   });
 });
 
-test.describe('API headers (known issue)', () => {
-  // P9DA-QA-2: over HTTP/1.0 Symfony's prepare() (inside the pipeline) turns the computed `no-cache, private` into
-  // `private, must-revalidate` + `expires: -1`, which SecurityHeaders::cacheControlUnset() takes for a controller value,
-  // so an authenticated response loses `no-store`. Flip to a normal test when fixed.
+test.describe('API headers over HTTP/1.0', () => {
+  // P9DA-QA-2 (fixed): over HTTP/1.0 Symfony's prepare() turns the computed `no-cache, private` into
+  // `private, must-revalidate`; SecurityHeaders now treats that default as unset too, so `no-store` is kept.
   test('authenticated JSON over HTTP/1.0 keeps no-store', async () => {
-    test.fail(true, 'P9DA-QA-2 open');
     const state = JSON.parse((await import('node:fs')).readFileSync(demo.storageState, 'utf8')) as { cookies: { name: string; value: string; domain: string }[] };
     const cookie = state.cookies.filter((c) => c.domain.includes('localhost')).map((c) => `${c.name}=${c.value}`).join('; ');
     const api = new URL(urls.api);

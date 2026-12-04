@@ -35,7 +35,8 @@ final class SecurityHeaders
 
     public const COOP = 'same-origin';
 
-    private const DEFAULT_CACHE_CONTROL = 'no-cache, private';
+    /** Symfony's computed defaults: HTTP/1.1 and, after `prepare()`, HTTP/1.0 (P9DA-QA-2). Anything else was set on purpose. */
+    private const DEFAULT_CACHE_CONTROLS = ['no-cache, private', 'private, must-revalidate'];
 
     public function handle(Request $request, Closure $next): Response
     {
@@ -85,7 +86,7 @@ final class SecurityHeaders
     {
         $value = strtolower(trim((string) $response->headers->get('Cache-Control', '')));
 
-        return $value === '' || $value === self::DEFAULT_CACHE_CONTROL;
+        return $value === '' || in_array($value, self::DEFAULT_CACHE_CONTROLS, true);
     }
 
     private function authenticated(Request $request): bool

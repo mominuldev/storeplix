@@ -81,6 +81,15 @@ class SecurityHeadersTest extends TestCase
         $this->assertSame('no-store, private', $res->headers->get('Cache-Control'));
     }
 
+    public function test_authenticated_http10_responses_are_no_store(): void
+    {
+        // P9DA-QA-2: for HTTP/1.0 Symfony's computed default is `private, must-revalidate`, which must count as unset.
+        [$user] = $this->merchant();
+        $res = $this->withServerVariables(['SERVER_PROTOCOL' => 'HTTP/1.0'])
+            ->getJson('/api/v1/auth/me', ['X-Testing-User' => $user->id])->assertOk();
+        $this->assertStringContainsString('no-store', (string) $res->headers->get('Cache-Control'));
+    }
+
     public function test_api_key_responses_are_no_store(): void
     {
         [, , , $h] = $this->devShop();
