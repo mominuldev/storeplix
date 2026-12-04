@@ -65,7 +65,9 @@ const SIGNED_IN = '1';
 
 export function createSessionStore(options: SessionStoreOptions): SessionStore {
   const { prefix } = options;
-  const now = options.now ?? Date.now;
+  // Read the clock at call time: a captured `Date.now` ignores later clock swaps (fake timers), so expiry checks
+  // disagreed with `Date.now()` elsewhere and AuthProvider looped expire → refetch → start forever.
+  const now = options.now ?? (() => Date.now());
   const tab = safe(() => options.sessionStorage ?? globalThis.sessionStorage);
   const prefs = safe(() => options.prefsStorage ?? globalThis.localStorage);
   const keys = {
