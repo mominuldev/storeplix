@@ -208,6 +208,7 @@ E2E_VISUAL=1 pnpm exec playwright test phase4.visual   # Figma visual-pass scree
 | `phase9b-access` | P9B-13, S368–S370: super admin, billing, support and read-only read the overview, runs, drills and drill detail and see only Read the runbook / Load more (drawer: Close); POST/PUT/PATCH/DELETE under `/admin/backups` → 404/405; anonymous, merchant and impersonation sessions → 401/403 through the merchant and the admin origin; no endpoint, key, passphrase, token or URL (except `runbook_url`) in any response; signed out → sign in |
 | `phase9b-endpoints` | §4, P9B-8, P9B-15, S364, S366, S367 (rows use `qa9b…` ids and are removed): 401 without / with a wrong token on all three endpoints, before validation; POST only; run and drill 201, then a 200 replay with the stored row; 22 × 422 by field; `error` / `notes` / check `detail` redacted and cut; older or equal status snapshot → 202 and ignored; drill forced to failed by a failed check, a total over 1 h or a missing mandatory check (A5); 422 for a run over 7 days and numeric strings; redaction regressions for P9B-QA-E1 (URL password without a user name or with a `/`) and P9B-QA-E2 (bearer value after a "token:" label). Empty token → 404 needs another server env (Pest) |
 | `phase9c-cache` | PHASE-9C §4, §7, AC 3, S383, against the `loadtest` stack (two `next start` storefronts on :3020/:3021 sharing `redis-cache`, API :8020, shops from `load:seed`): `load-01` and `load-02` on the same URL (`/`, `/search?q=a`), twice each through each storefront, each show their own shop name and never the other's; an active `load-01` product renamed through Eloquent (real observer → `RevalidateStorefront` job → queue → `/api/revalidate`) shows on **both** storefronts within 30 s after both were warmed on the old name, stays on 4 more reloads of each, never shows on `load-02`; name restored and seen restored on both. **Skips the whole file with the reason when the stack, the shops or `docker compose exec api-load` are missing; a skip is not run, never a pass.** `E2E_REQUIRE_LOAD_STACK=1` turns a missing stack into a failure |
+| `phase9d-headers` | PHASE-9D §2, §8, AC 1–2, S388–S393 (stack in §2f; run once per `SF_CSP_MODE`): storefront mode headers (report-only = enforced `frame-ancestors …; script-src-attr 'nonce-…'` + full report-only policy; enforce = one full policy), 128-bit nonce fresh per response and on every `<script>`, no `unsafe-inline` / `unsafe-eval` / `strict-dynamic` in `script-src` (production build), tracking hosts only for the shop's own pixels (none vs Meta), report directives at sample rate 1, `no-referrer` on `/pay/*`, 400 on a bad host, client-sent nonce/CSP ignored; **zero `securitypolicyviolation`** over home → collection → product → cart → checkout → thank-you → track, search, 404, Meta shop, coming soon, and the preview framed by an editor origin; API baseline on JSON (anonymous, authenticated `no-store`, through nginx without a second CSP, each header once) and a PDF receipt download (own `sandbox` CSP kept); merchant and admin SPAs built and served by nginx with the production snippet: header set, `script-src 'self'`, zero violations on `/login` and the main routes (merchant incl. the theme editor; the http-preview `frame-src` refusal is the one allowed local artefact); report intake: storefront route 204 / 413 (length and chunked) / 405 GET, forwarded → hourly rows after `security:flush-csp-reports` without query, token, slug, UA or host, flush idempotent; SPA route 204 per app, unknown app dropped, 413, 429 `rate_limited` after 60/min; storefront key route 204 / 404 unknown host / 401 without key / limiter per forwarded shopper IP. `test.fail` for the open P9DA-QA-2 (HTTP/1.0 loses `no-store`) |
 
 How they run:
 - **Against the running stack** (API :8010 with a queue worker, storefront `http://demo.localhost:3010`, merchant :5183,
@@ -635,6 +636,37 @@ infrastructure/loadtest/load-stack.sh run mixed.js
   ask new numbers for a phone code (`otp_enabled = false`, set by `load:seed` through the store setting); a shop that
   does fails every checkout, by design.
 - **Results** go to the git-ignored `tests/load/results/` (no token, phone, cookie, URL or body).
+
+## 2f. Security headers and CSP (Phase 9d-A, PHASE-9D §2, §8)
+
+`phase9d-headers.spec.ts` needs the storefront as a **production build** (`next build` + `next start`, so no
+`'unsafe-eval'`) and the **built** SPAs behind nginx with the production templates; Vite dev servers send the dev policy
+and prove nothing. One way (QA 9d-A gate, all on loopback, scratch DB + `LARAVEL_STORAGE_PATH`, see the memory rules):
+
+```bash
+# API: scratch sqlite + storage, the fakes, TRACKING_FAKE=true, SANCTUM_STATEFUL_DOMAINS += app.localhost:18080,admin.localhost:18080.
+#   Serve with `php -S 127.0.0.1:8010 …/server.php` from apps/api/public (artisan serve's children wrote PHP notices into
+#   responses when its stdout pipe broke).
+# SPAs: vite build --outDir <scratch>/dist-{merchant,admin} with VITE_API_URL='', then the nginx image from
+#   docker-compose.yml with nginx.conf + conf.d/security-headers.conf + snippets + production/templates, BUT with the
+#   php-fpm blocks of spa.conf.template replaced by `proxy_pass http://host.docker.internal:8010; proxy_http_version 1.1;`
+#   (HTTP/1.0 upstreams hit P9DA-QA-2), published on 127.0.0.1:18080, CSP_MODE_MERCHANT/ADMIN=enforce.
+# Storefront: next start --port 3010 with CSP_MODE_STOREFRONT=report-only|enforce, CSP_REPORT_SAMPLE_RATE=1,
+#   STOREFRONT_EDITOR_ORIGINS=…,http://app.localhost:18080,http://app.localhost:18090 (18090 = the spec's own editor-like
+#   frame page; a route-fulfilled page can't frame a loopback host because of Chromium's Local Network Access check).
+cd tests/e2e && MERCHANT_URL=http://app.localhost:18080 ADMIN_URL=http://admin.localhost:18080 SF_CSP_MODE=report-only \
+  pnpm exec playwright test phase9d-headers     # restart next start with enforce, then SF_CSP_MODE=enforce
+```
+
+- Export the API's DB / storage / Redis overrides for the run too: the spec calls `php artisan security:flush-csp-reports`
+  and `tinker` (reads `csp_violation_counts`).
+- The SPA report-route test spends this IP's `csp-reports` minute (60/min): run the file at most once a minute.
+- Locally the editor preview is `http://{shop}.localhost:3010`; the production merchant policy has `frame-src https:`, so
+  the editor's iframe is refused locally (allowed artefact in the merchant test). The storefront side of the preview is
+  checked with the spec's own frame page instead.
+- Infra checks (no app stack): `python3 infrastructure/nginx/tests/security-headers.py --nginx-image … --node-image …
+  [--dist-merchant … --dist-admin …]` and `node infrastructure/nginx/tests/csp-spa-smoke.mjs` against the CI-style nginx
+  container (`.github/workflows/ci.yml` jobs `security-headers` and `csp-spa`).
 
 ## 3. The `tenancy` test group (required)
 
