@@ -79,9 +79,14 @@ class Readiness
     protected function database(): string
     {
         $now = now();
-        DB::table('health_probes')->upsert([['node' => self::nodeId(), 'checked_at' => $now]], ['node'], ['checked_at']);
 
-        return DB::table('health_probes')->where('node', self::nodeId())->exists() ? 'ok' : 'fail';
+        // A transaction (a savepoint when one is already open) so a failed probe never leaves an enclosing Postgres
+        // transaction aborted (SQLSTATE 25P02) for whatever runs on the connection next.
+        return DB::transaction(function () use ($now): string {
+            DB::table('health_probes')->upsert([['node' => self::nodeId(), 'checked_at' => $now]], ['node'], ['checked_at']);
+
+            return DB::table('health_probes')->where('node', self::nodeId())->exists() ? 'ok' : 'fail';
+        });
     }
 
     protected function redis(): string
