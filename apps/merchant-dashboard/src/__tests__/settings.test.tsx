@@ -25,12 +25,13 @@ describe('settings validation (mirrors the PATCH FormRequest)', () => {
       v.contact.email = 'not-email';
       v.social.facebook = 'http://facebook.com/x';
       v.social.instagram = 'https://evil.com/x';
+      v.social.tiktok = 'https://tiktok.com.evil.com/@x';
       v.address.postcode = '123';
       v.branding.primary_color = 'blue';
       v.identity.name = 'A';
     });
     expect(Object.keys(errs).sort()).toEqual(
-      ['address.postcode', 'branding.primary_color', 'contact.email', 'contact.phone', 'identity.name', 'social.facebook', 'social.instagram'].sort(),
+      ['address.postcode', 'branding.primary_color', 'contact.email', 'contact.phone', 'identity.name', 'social.facebook', 'social.instagram', 'social.tiktok'].sort(),
     );
   });
 
@@ -40,6 +41,7 @@ describe('settings validation (mirrors the PATCH FormRequest)', () => {
         v.contact.phone = '01712-345678';
         v.contact.whatsapp = '+447700900123';
         v.social.youtube = 'https://youtu.be/abc';
+        v.social.tiktok = 'https://www.tiktok.com/@myshop';
         v.address.postcode = '1216';
         v.address.division = 'Dhaka';
       }),
@@ -69,6 +71,16 @@ describe('Store details page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(await screen.findByText('Enter a full link like https://facebook.com/yourpage')).toBeInTheDocument();
     expect(api.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
+  });
+
+  it('has a TikTok field and validates it like the other networks', async () => {
+    const api = signedIn('owner');
+    renderApp(<AppRoutes />, { route: '/settings/store' });
+    await userEvent.type(await screen.findByLabelText('TikTok'), 'https://example.com/@mine');
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('Enter a full link like https://tiktok.com/@yourshop')).toBeInTheDocument();
+    expect(api.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
+    expect(screen.getByText('Also shown as a WhatsApp button with your social links.')).toBeInTheDocument();
   });
 
   it('uploads a logo with progress, then saves only the branding change', async () => {

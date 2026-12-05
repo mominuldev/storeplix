@@ -7,7 +7,10 @@ const SOCIAL_HOSTS = {
   facebook: ['facebook.com', 'www.facebook.com', 'm.facebook.com', 'fb.com'],
   instagram: ['instagram.com', 'www.instagram.com'],
   youtube: ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'],
+  tiktok: ['tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'],
 } as const;
+
+export const SOCIAL_NETWORKS = Object.keys(SOCIAL_HOSTS) as SocialNetwork[];
 
 export type SocialNetwork = keyof typeof SOCIAL_HOSTS;
 

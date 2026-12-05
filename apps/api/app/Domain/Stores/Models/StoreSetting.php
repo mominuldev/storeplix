@@ -18,7 +18,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string|null $contact_email
  * @property string|null $whatsapp E.164
  * @property string|null $support_hours
- * @property array{facebook?: string|null, instagram?: string|null, youtube?: string|null} $social_links
+ * @property array{facebook?: string|null, instagram?: string|null, youtube?: string|null, tiktok?: string|null} $social_links
  * @property array{street?: string|null, division?: string|null, district?: string|null, area?: string|null, postcode?: string|null}|null $business_address
  * @property bool $use_address_for_returns
  * @property-read Media|null $logo

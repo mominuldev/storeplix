@@ -65,6 +65,7 @@ const StorefrontConfigSchema = z.object({
     facebook: nullableString(255),
     instagram: nullableString(255),
     youtube: nullableString(255),
+    tiktok: nullableString(255),
   }),
   preview: z.boolean().catch(false),
   theme: z.unknown().optional(),

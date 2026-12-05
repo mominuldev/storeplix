@@ -28,7 +28,7 @@ class StoreSettingsTest extends TestCase
                 'identity' => ['name', 'name_bn', 'slug', 'primary_domain', 'business_categories'],
                 'branding' => ['logo', 'favicon', 'primary_color', 'secondary_color'],
                 'contact' => ['phone', 'email', 'whatsapp', 'support_hours'],
-                'social' => ['facebook', 'instagram', 'youtube'],
+                'social' => ['facebook', 'instagram', 'youtube', 'tiktok'],
                 'address' => ['street', 'division', 'district', 'area', 'postcode', 'use_for_returns'],
                 'region' => ['country', 'currency', 'currency_locked', 'timezone'],
                 'seo' => ['title', 'description', 'share_image', 'hide_from_search'],
@@ -106,6 +106,8 @@ class StoreSettingsTest extends TestCase
             'contact.email' => ['contact' => ['email' => 'nope']],
             'social.facebook' => ['social' => ['facebook' => 'https://evil.com/facebook.com']],
             'social.instagram' => ['social' => ['instagram' => 'http://instagram.com/x']],
+            'social.tiktok' => ['social' => ['tiktok' => 'https://tiktok.evil.com/@shop']],
+            'social' => ['social' => ['whatsapp' => 'https://wa.me/8801712345678']], // WhatsApp lives in contact.whatsapp
             'address.division' => ['address' => ['division' => 'Gotham']],
             'address.postcode' => ['address' => ['postcode' => '12']],
             'region.currency' => ['region' => ['currency' => 'EUR']],
@@ -123,6 +125,16 @@ class StoreSettingsTest extends TestCase
         // Non-BD address: free text division/postcode allowed.
         $this->withHeaders($headers)->patchJson($url, ['region' => ['country' => 'us'], 'address' => ['division' => 'California', 'postcode' => '94105-1234']])
             ->assertOk()->assertJsonPath('data.region.country', 'US');
+
+        // TikTok accepts profile and short links; the message names the network properly.
+        foreach (['https://www.tiktok.com/@rahimfashion', 'https://vm.tiktok.com/ZMabc123/'] as $link) {
+            $this->withHeaders($headers)->patchJson($url, ['social' => ['tiktok' => $link]])
+                ->assertOk()->assertJsonPath('data.social.tiktok', $link);
+        }
+        $this->withHeaders($headers)->patchJson($url, ['social' => ['tiktok' => 'https://example.com/@shop']])
+            ->assertStatus(422)->assertJsonPath('error.details', fn (array $d) => str_starts_with($d['social.tiktok'][0], 'Enter a TikTok link'));
+        $this->withHeaders($headers)->patchJson($url, ['social' => ['tiktok' => null]])
+            ->assertOk()->assertJsonPath('data.social.tiktok', null);
     }
 
     #[Group('tenancy')]
@@ -181,7 +193,7 @@ class StoreSettingsTest extends TestCase
         $this->flushHeaders()->withHeaders($headers)->patchJson("/api/v1/stores/{$store->id}/settings", [
             'branding' => ['logo_media_id' => $logo, 'favicon_media_id' => $favicon],
             'contact' => ['phone' => '01712345678'],
-            'social' => ['youtube' => 'https://youtu.be/abc'],
+            'social' => ['youtube' => 'https://youtu.be/abc', 'tiktok' => 'https://www.tiktok.com/@shop'],
             'address' => ['street' => 'Secret street 1'],
         ])->assertOk()->assertJsonPath('data.branding.logo.id', $logo)->assertJsonPath('data.branding.logo.width', 320);
 
@@ -189,7 +201,8 @@ class StoreSettingsTest extends TestCase
             ->getJson('/api/v1/storefront/config')->assertOk();
 
         $config->assertJsonPath('data.contact.phone', '+8801712345678')
-            ->assertJsonPath('data.social.youtube', 'https://youtu.be/abc');
+            ->assertJsonPath('data.social.youtube', 'https://youtu.be/abc')
+            ->assertJsonPath('data.social.tiktok', 'https://www.tiktok.com/@shop');
         $this->assertStringEndsWith("/media/{$logo}/w320.webp", $config->json('data.store.logo_url'));
         $this->assertStringEndsWith("/media/{$favicon}/favicon_32.png", $config->json('data.store.favicon_url'));
         $this->assertStringEndsWith("/media/{$favicon}/apple_180.png", $config->json('data.store.icons.apple_touch'));

@@ -40,7 +40,7 @@ class StorefrontConfigTest extends TestCase
         $response->assertExactJsonStructure(['data' => [
             'store' => ['id', 'name', 'slug', 'primary_host', 'redirect_host', 'status', 'currency', 'logo_url', 'favicon_url', 'icons' => ['apple_touch', 'icon_192', 'icon_512']],
             'contact' => ['phone', 'email', 'whatsapp', 'support_hours'],
-            'social' => ['facebook', 'instagram', 'youtube'],
+            'social' => ['facebook', 'instagram', 'youtube', 'tiktok'],
             'preview',
             'theme' => ['theme', 'version', 'settings', 'sections'],
             'seo' => ['title', 'description', 'og_image_url', 'noindex'],

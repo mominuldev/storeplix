@@ -47,6 +47,7 @@ const ICONS = {
   'star-inverse': 14,
   'star-outline': 16,
   tag: 18,
+  tiktok: 20,
   trash: 16,
   truck: 24,
   'truck-sm': 18,

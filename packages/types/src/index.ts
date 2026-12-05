@@ -170,7 +170,7 @@ export interface Media {
 export interface MediaRef { id: string; url: string; width: number; height: number; status: MediaStatus }
 
 // ---------- Store settings ----------
-export interface SocialLinks { facebook: string | null; instagram: string | null; youtube: string | null }
+export interface SocialLinks { facebook: string | null; instagram: string | null; youtube: string | null; tiktok: string | null }
 export interface StoreContact { phone: string | null; email: string | null; whatsapp: string | null; support_hours: string | null }
 export interface BusinessAddress {
   street: string | null; division: string | null; district: string | null; area: string | null;

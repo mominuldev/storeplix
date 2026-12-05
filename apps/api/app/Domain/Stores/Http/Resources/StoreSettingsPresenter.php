@@ -43,6 +43,7 @@ final class StoreSettingsPresenter
                 'facebook' => $social['facebook'] ?? null,
                 'instagram' => $social['instagram'] ?? null,
                 'youtube' => $social['youtube'] ?? null,
+                'tiktok' => $social['tiktok'] ?? null,
             ],
             'address' => [
                 'street' => $address['street'] ?? null,

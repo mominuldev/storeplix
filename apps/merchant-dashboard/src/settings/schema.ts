@@ -37,6 +37,7 @@ export const socialHosts = {
   facebook: ['facebook.com', 'www.facebook.com', 'm.facebook.com', 'fb.com'],
   instagram: ['instagram.com', 'www.instagram.com'],
   youtube: ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'],
+  tiktok: ['tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'],
 };
 
 export const settingsSchema = z
@@ -62,6 +63,7 @@ export const settingsSchema = z
       facebook: social(socialHosts.facebook, 'https://facebook.com/yourpage'),
       instagram: social(socialHosts.instagram, 'https://instagram.com/yourshop'),
       youtube: social(socialHosts.youtube, 'https://youtube.com/@yourshop'),
+      tiktok: social(socialHosts.tiktok, 'https://tiktok.com/@yourshop'),
     }),
     address: z.object({
       street: text(255),
@@ -99,7 +101,7 @@ export function toFormValues(s: StoreSettings): SettingsValues {
       secondary_color: s.branding.secondary_color,
     },
     contact: { phone: s.contact.phone ?? '', whatsapp: s.contact.whatsapp ?? '', email: s.contact.email ?? '', support_hours: s.contact.support_hours ?? '' },
-    social: { facebook: s.social.facebook ?? '', instagram: s.social.instagram ?? '', youtube: s.social.youtube ?? '' },
+    social: { facebook: s.social.facebook ?? '', instagram: s.social.instagram ?? '', youtube: s.social.youtube ?? '', tiktok: s.social.tiktok ?? '' },
     address: {
       street: s.address.street ?? '',
       division: s.address.division ?? '',

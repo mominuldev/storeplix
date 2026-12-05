@@ -18,6 +18,7 @@ import { SettingsCard } from './SettingsLayout';
 import facebookIcon from './assets/facebook.svg';
 import instagramIcon from './assets/instagram.svg';
 import youtubeIcon from './assets/youtube.svg';
+import tiktokIcon from './assets/tiktok.svg';
 import { useBrandUpload } from './useBrandUpload';
 
 
@@ -210,7 +211,7 @@ function StoreDetailsForm({ settings, storeId, justSaved, onSaved }: { settings:
           <div className="grid gap-4 md:grid-cols-2">
             <Input label="Phone" type="tel" placeholder="01712-345678" error={errors.contact?.phone?.message} {...register('contact.phone')} />
             <Input label="Email" type="email" placeholder="hello@yourshop.com" error={errors.contact?.email?.message} {...register('contact.email')} />
-            <Input label="WhatsApp" type="tel" placeholder="01712-345678" error={errors.contact?.whatsapp?.message} {...register('contact.whatsapp')} />
+            <Input label="WhatsApp" type="tel" placeholder="01712-345678" hint="Also shown as a WhatsApp button with your social links." error={errors.contact?.whatsapp?.message} {...register('contact.whatsapp')} />
             <Input label="Support hours" placeholder="10 AM – 10 PM, every day" error={errors.contact?.support_hours?.message} {...register('contact.support_hours')} />
           </div>
         </SettingsCard>
@@ -224,6 +225,9 @@ function StoreDetailsForm({ settings, storeId, justSaved, onSaved }: { settings:
           </SocialRow>
           <SocialRow icon={youtubeIcon}>
             <Input label="YouTube" type="url" placeholder="https://youtube.com/@yourshop" error={errors.social?.youtube?.message} {...register('social.youtube')} />
+          </SocialRow>
+          <SocialRow icon={tiktokIcon}>
+            <Input label="TikTok" type="url" placeholder="https://tiktok.com/@yourshop" error={errors.social?.tiktok?.message} {...register('social.tiktok')} />
           </SocialRow>
         </SettingsCard>
 

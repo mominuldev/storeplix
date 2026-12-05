@@ -28,7 +28,7 @@ export function ComingSoon({ store, contact, social }: { store: ThemeStore; sett
           {store.name} is getting its shelves ready. Please check back soon.
         </p>
         <ContactList contact={contact} className="items-center text-ink" />
-        <SocialLinksRow social={social} tone="light" />
+        <SocialLinksRow social={social} contact={contact} tone="light" />
       </section>
       <p className="type-body-s text-ink-muted">Powered by Store Plix</p>
     </main>
