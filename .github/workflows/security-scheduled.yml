@@ -3,9 +3,16 @@
 # (DependencyAuditReport, packages/types, schema storeplix.dependency-audit.v1) and uploads it as artifact
 # `dependency-audit` (14 days). The API pulls the newest artifact of a SUCCESSFUL run of this workflow
 # (`security:pull-dependency-audit`, hourly, GITHUB_AUDIT_TOKEN = fine-grained, actions:read on this repo only), so the
-# `audit` job succeeds whenever the report was produced, even when it lists blocking advisories. Policy failures (and a
-# failing image scan) are reported by the `notify` job: one open issue labelled `security`, updated in place, holding
-# advisory ids, packages and versions only. Never prints tokens or file contents.
+# `audit` job succeeds whenever the report was produced, even when it lists blocking advisories, and the image scan
+# records its result as a job output instead of failing the run (9d-B): a fixable High in a base image must not stop the
+# Security page from getting fresh dependency data. Policy failures and a failing image scan are reported by the
+# `notify` job: one open issue labelled `security`, updated in place, holding advisory ids, packages and versions only
+# (plus ::error annotations on the run). Never prints tokens or file contents.
+#
+# CONTRACT with the API (P9D-24): artifact name `dependency-audit` (fixed), one file `dependency-audit.json`
+# (schema storeplix.dependency-audit.v1), retention 14 days, produced only by the `audit` job of this workflow
+# (`.github/workflows/security-scheduled.yml`) on `main`. CI's own report is uploaded as `dependency-audit-ci`, never
+# under this name. Every action is pinned by full commit SHA (S396).
 name: Security (scheduled)
 
 on:
@@ -86,6 +93,8 @@ jobs:
     name: image scan (Trivy)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      result: ${{ steps.trivy.outcome }}
     env:
       TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
     steps:
@@ -96,7 +105,11 @@ jobs:
         run: |
           docker build --target app -t storeplix-api:scheduled apps/api
           docker build -f infrastructure/docker/postgres-backup/Dockerfile -t storeplix-postgres-backup:scheduled infrastructure
+      # continue-on-error: the outcome (success | failure) goes to `notify` through the job output; the run itself stays
+      # successful so the API's pull of the newest successful run keeps working (P9D-24).
       - name: Trivy (HIGH,CRITICAL, fixable only)
+        id: trivy
+        continue-on-error: true
         run: |
           fail=0
           for img in storeplix-api:scheduled storeplix-postgres-backup:scheduled; do
@@ -109,7 +122,7 @@ jobs:
   notify:
     name: open / update the security issue
     needs: [audit, image-scan]
-    if: always() && (needs.audit.outputs.policy == 'failed' || needs.audit.result == 'failure' || needs.image-scan.result == 'failure')
+    if: always() && (needs.audit.outputs.policy == 'failed' || needs.audit.result == 'failure' || needs.image-scan.result == 'failure' || needs.image-scan.outputs.result == 'failure')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -128,7 +141,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           AUDIT: ${{ needs.audit.result }}
           POLICY: ${{ needs.audit.outputs.policy }}
-          IMAGES: ${{ needs.image-scan.result }}
+          IMAGES: ${{ needs.image-scan.outputs.result || needs.image-scan.result }}
         run: |
           title="Security audit failing on main"
           {

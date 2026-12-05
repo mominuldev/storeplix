@@ -46,6 +46,8 @@ jobs:
             api:
               - 'apps/api/**'
               - 'infrastructure/docker/postgres/**'
+              # AlertRulesParityTest (group observability) reads the Prometheus rule file (PHASE-9A §14.1, PHASE-9D P9D-23).
+              - 'infrastructure/observability/prometheus/rules/**'
               - '.github/workflows/ci.yml'
             web:
               - 'apps/merchant-dashboard/**'
@@ -544,6 +546,22 @@ jobs:
           [ "${ran:-0}" -ge 1 ] || { echo "::error::no tests in group 'backups'"; exit 1; }
           exit $status
 
+      # Phase 9d-B (PHASE-9D-CONTRACT §8, S399–S407): the `auditchain` group (golden vectors in PHP + the sqlite AuditSealer
+      # parity, verifier break reasons, anchors, diffs/Redactor, changes[] derivation, export, verification endpoints) and
+      # the `findings` group (import idempotency, PATCH rules / 409 / permission matrix, append-only events) must exist and
+      # pass on sqlite. Postgres-only parts (SQL function, guard trigger, grants) skip here and run in api-postgres / api-rls.
+      - name: phase 9d-B groups (auditchain, findings)
+        run: |
+          mkdir -p build
+          rc=0
+          for g in auditchain findings; do
+            php artisan test --group=$g --exclude-group perf --exclude-group race --log-junit build/$g.xml || rc=1
+            ran=$(grep -o 'tests="[0-9]*"' build/$g.xml | head -1 | grep -o '[0-9]*' || echo 0)
+            echo "$g tests executed: ${ran}"
+            [ "${ran:-0}" -ge 1 ] || { echo "::error::no tests in group '$g'"; rc=1; }
+          done
+          exit $rc
+
   api-postgres:
     name: api (migrations + tenancy on postgres)
     needs: changes
@@ -917,6 +935,24 @@ jobs:
           DB_CONNECTION: pgsql
           DB_DATABASE: storeplix_test
           CACHE_STORE: array
+      # Phase 9d-B (PHASE-9D §4, §8): the audit chain SQL function (golden vectors against the same fixture as PHP), the
+      # guard trigger, the platform security tables and the findings import exist only in full on Postgres. This job is
+      # the superuser with RLS off; the app/admin-role grants are proven in api-rls. Must not be empty.
+      - name: phase 9d-B groups (postgres)
+        run: |
+          mkdir -p build
+          rc=0
+          for g in auditchain findings; do
+            php artisan test --group=$g --exclude-group perf --exclude-group race --log-junit build/$g-pg.xml || rc=1
+            ran=$(grep -o 'tests="[0-9]*"' build/$g-pg.xml | head -1 | grep -o '[0-9]*' || echo 0)
+            echo "$g tests executed (postgres): ${ran}"
+            [ "${ran:-0}" -ge 1 ] || { echo "::error::no tests in group '$g' on Postgres"; rc=1; }
+          done
+          exit $rc
+        env:
+          DB_CONNECTION: pgsql
+          DB_DATABASE: storeplix_test
+          CACHE_STORE: array
 
   # Phase 4 (PHASE-4-CONTRACT §5.4, §12, §15.4): perf group on the Postgres service. Fails the build when
   # the 5 000-row product import (validate + run) takes > 120 s, or the parallel stock-adjustment test
@@ -1259,6 +1295,35 @@ jobs:
             [ "${listed:-0}" -ge 2 ] || { echo "::error::phase 9b race test ${t} is not in both race lists (api-perf, api-rls)"; fail=1; }
           done
           exit $fail
+      # Phase 9d-B (PHASE-9D §4.3, §8, S400): the `auditchain` ∩ `race` tests (two sealers at once seal each row once in
+      # chain order; inserts during sealing never get a gap) are DISCOVERED from the test files (a #[Group('race')] method
+      # or class in a file tagged #[Group('auditchain')]) and run one per process, so a new chain race can't silently not
+      # run and no hand-kept list can drift. Fails when there are none, or one doesn't run or skips.
+      - name: phase 9d-B auditchain race tests (postgres, discovered, must not skip)
+        run: |
+          mkdir -p build
+          names=$(grep -rlE "Group\('auditchain'\)" tests --include='*.php' | xargs -r awk '
+            FNR == 1 { pend = 0; classrace = 0 }
+            /^[[:space:]]*#\[Group\(.race.\)\]/ { pend = 1; next }
+            /^[[:space:]]*(#\[|\/\*\*|\*)/ { next }
+            /^[[:space:]]*((final|abstract|readonly)[[:space:]]+)*class[[:space:]]/ { classrace = pend; pend = 0; next }
+            /function[[:space:]]+test_/ { if (pend || classrace) { match($0, /test_[A-Za-z0-9_]+/); print substr($0, RSTART, RLENGTH) } pend = 0; next }
+            /^[[:space:]]*$/ { next }
+            { pend = 0 }' | sort -u)
+          [ -n "$names" ] || { echo "::error::no race tests in group 'auditchain' (§8 needs two sealers at once and inserts during sealing on Postgres)"; exit 1; }
+          echo "auditchain race tests: $(printf '%s\n' "$names" | wc -l)"
+          fail=0
+          for t in $names; do
+            php artisan test --filter="::${t}\$" --log-junit "build/race-${t}.xml" || fail=1
+            ran=$(grep -o 'tests="[0-9]*"' "build/race-${t}.xml" | head -1 | grep -o '[0-9]*' || echo 0)
+            skipped=$(grep -o 'skipped="[0-9]*"' "build/race-${t}.xml" | head -1 | grep -o '[0-9]*' || echo 0)
+            echo "${t}: tests=${ran} skipped=${skipped}"
+            if [ "${ran:-0}" -lt 1 ] || [ "${skipped:-0}" -gt 0 ]; then
+              echo "::error::race test ${t} did not run on Postgres (tests=${ran}, skipped=${skipped})"
+              fail=1
+            fi
+          done
+          exit $fail
       # Phase 5a perf budget (§12): checkout p95 < 300 ms, 10-line cart, 50 sequential runs. Runs the
       # `checkout-perf` group when the API adds it; until then the step warns instead of failing.
       - name: checkout p95 budget (postgres)
@@ -1434,6 +1499,78 @@ jobs:
           echo "tenant tables: ${tables}"
           [ "${tables:-0}" -lt 1 ] && { echo "::error::no tenant tables found"; fail=1; }
           exit $fail
+      # Phase 9d-B (PHASE-9D-CONTRACT §4.3, §4.4, §8; P9D-18; S399, S400, S402): raw catalogue checks of the hash-chained
+      # audit log, independent of the PHP tests (which run in the `auditchain` steps below):
+      #   - audit_logs_guard() is a BEFORE UPDATE OR DELETE FOR EACH ROW trigger, enabled, on the parent AND on every
+      #     partition found through pg_inherits (partitions made later by audit_logs_ensure_partitions inherit it);
+      #   - storeplix_admin has no UPDATE (table or any column), DELETE or TRUNCATE on audit_logs or any partition;
+      #     storeplix_app keeps SELECT + INSERT on the parent only;
+      #   - the sealer audit_logs_seal(integer) is SECURITY DEFINER with a fixed search_path, EXECUTE for storeplix_admin
+      #     and not for storeplix_app or PUBLIC;
+      #   - the platform security tables (audit_chain_*, dependency_*, security_findings, security_finding_events,
+      #     csp_violation_counts) exist and the app role has no privilege on them (table or column).
+      - name: Audit chain guard + privilege checks (P9D-18, S399, S400, S402)
+        if: matrix.part == 'core'
+        run: |
+          q() { docker exec -i ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U storeplix -d "$DB_DATABASE" -AtX -c "$1"; }
+          fail=0
+          guard=$(q "select coalesce(to_regprocedure('public.audit_logs_guard()')::oid::text, '')")
+          [ -n "$guard" ] || { echo "::error::function audit_logs_guard() missing (P9D-18)"; exit 1; }
+          # tgtype bits: 1 ROW, 2 BEFORE, 8 DELETE, 16 UPDATE; tgenabled O/A = fires (D = disabled, R = replica only).
+          unguarded=$(q "select coalesce(string_agg(c.relname, ', ' order by c.relname), '') from pg_class c
+                          where (c.oid = 'public.audit_logs'::regclass
+                                 or c.oid in (select inhrelid from pg_inherits where inhparent = 'public.audit_logs'::regclass))
+                            and not exists (select 1 from pg_trigger t
+                                            where t.tgrelid = c.oid and t.tgfoid = ${guard}
+                                              and t.tgenabled in ('O','A')
+                                              and (t.tgtype & 1) = 1 and (t.tgtype & 2) = 2
+                                              and (t.tgtype & 8) = 8 and (t.tgtype & 16) = 16)")
+          checked=$(q "select 1 + count(*) from pg_inherits where inhparent = 'public.audit_logs'::regclass")
+          echo "audit_logs parent + partitions checked for the guard: ${checked}"
+          [ -n "$unguarded" ] && { echo "::error::audit_logs_guard missing, disabled or not BEFORE UPDATE OR DELETE FOR EACH ROW on: ${unguarded}"; fail=1; }
+          admin_w=$(q "select coalesce(string_agg(c.relname, ', ' order by c.relname), '') from pg_class c
+                       where (c.oid = 'public.audit_logs'::regclass
+                              or c.oid in (select inhrelid from pg_inherits where inhparent = 'public.audit_logs'::regclass))
+                         and (has_table_privilege('storeplix_admin', c.oid, 'UPDATE')
+                              or has_any_column_privilege('storeplix_admin', c.oid, 'UPDATE')
+                              or has_table_privilege('storeplix_admin', c.oid, 'DELETE')
+                              or has_table_privilege('storeplix_admin', c.oid, 'TRUNCATE'))")
+          [ -n "$admin_w" ] && { echo "::error::storeplix_admin can UPDATE/DELETE/TRUNCATE audit rows (P9D-18): ${admin_w}"; fail=1; }
+          app=$(q "select has_table_privilege('storeplix_app', 'public.audit_logs', 'SELECT')::text || ',' ||
+                          has_table_privilege('storeplix_app', 'public.audit_logs', 'INSERT')::text || ',' ||
+                          (has_table_privilege('storeplix_app', 'public.audit_logs', 'UPDATE')
+                           or has_any_column_privilege('storeplix_app', 'public.audit_logs', 'UPDATE')
+                           or has_table_privilege('storeplix_app', 'public.audit_logs', 'DELETE')
+                           or has_table_privilege('storeplix_app', 'public.audit_logs', 'TRUNCATE'))::text")
+          echo "storeplix_app on audit_logs (select,insert,write): ${app}"
+          [ "$app" = "true,true,false" ] || { echo "::error::storeplix_app must have exactly SELECT + INSERT on audit_logs"; fail=1; }
+          seal=$(q "select coalesce(to_regprocedure('public.audit_logs_seal(integer)')::oid::text, '')")
+          if [ -z "$seal" ]; then
+            echo "::error::function audit_logs_seal(integer) missing (§4.3)"; fail=1
+          else
+            sealer=$(q "select p.prosecdef::text || ',' ||
+                               coalesce((select bool_or(c like 'search_path=%') from unnest(p.proconfig) c), false)::text || ',' ||
+                               has_function_privilege('storeplix_admin', p.oid, 'EXECUTE')::text || ',' ||
+                               has_function_privilege('storeplix_app', p.oid, 'EXECUTE')::text || ',' ||
+                               exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                                       where a.grantee = 0 and a.privilege_type = 'EXECUTE')::text
+                        from pg_proc p where p.oid = ${seal}")
+            echo "audit_logs_seal (definer,search_path,admin_exec,app_exec,public_exec): ${sealer}"
+            [ "$sealer" = "true,true,true,false,false" ] || { echo "::error::audit_logs_seal must be SECURITY DEFINER with a fixed search_path, EXECUTE for storeplix_admin only (S400)"; fail=1; }
+          fi
+          for t in audit_chain_settings audit_chain_heads audit_chain_checkpoints audit_chain_anchors audit_chain_verifications \
+                   dependency_audit_runs dependency_advisories security_findings security_finding_events csp_violation_counts; do
+            [ -n "$(q "select coalesce(to_regclass('public.${t}')::text, '')")" ] || { echo "::error::platform table ${t} missing (§4.1)"; fail=1; }
+          done
+          readable=$(q "select coalesce(string_agg(c.relname, ', ' order by c.relname), '') from pg_class c
+                        join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
+                        where c.relkind in ('r','p','v','m')
+                          and (c.relname like 'audit\_chain\_%' or c.relname like 'dependency\_%'
+                               or c.relname in ('security_findings', 'security_finding_events', 'csp_violation_counts'))
+                          and (has_table_privilege('storeplix_app', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                               or has_any_column_privilege('storeplix_app', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES'))")
+          [ -n "$readable" ] && { echo "::error::app role has privileges on platform security tables (S402): ${readable}"; fail=1; }
+          exit $fail
       # Shared guard: runs `php artisan test <args>` with JUnit, fails on a non-zero exit, an empty run, and
       # (when the second argument is `strict`) any skipped test.
       - name: Test-run guard
@@ -1516,6 +1653,27 @@ jobs:
             test_two_verifies_of_one_phone_and_concurrent_assign \
             test_parallel_purchase_recording_creates_one_event_per_destination \
             test_twenty_parallel_requests_with_credits_for_ten_charge_exactly_ten; do
+            "$RUNNER_TEMP/run-group.sh" "race-${t}" strict --filter="::${t}\$" || fail=1
+          done
+          exit $fail
+      # Phase 9d-B (PHASE-9D §4.3, §8, S400): the `auditchain` ∩ `race` tests again with RLS on, as the app role, the
+      # sealer on pgsql_admin (EXECUTE only there). Discovered from the test files like api-perf's step; one process each,
+      # must not skip.
+      - name: phase 9d-B auditchain race tests (RLS on, discovered, must not skip)
+        if: matrix.part == 'core'
+        run: |
+          names=$(grep -rlE "Group\('auditchain'\)" tests --include='*.php' | xargs -r awk '
+            FNR == 1 { pend = 0; classrace = 0 }
+            /^[[:space:]]*#\[Group\(.race.\)\]/ { pend = 1; next }
+            /^[[:space:]]*(#\[|\/\*\*|\*)/ { next }
+            /^[[:space:]]*((final|abstract|readonly)[[:space:]]+)*class[[:space:]]/ { classrace = pend; pend = 0; next }
+            /function[[:space:]]+test_/ { if (pend || classrace) { match($0, /test_[A-Za-z0-9_]+/); print substr($0, RSTART, RLENGTH) } pend = 0; next }
+            /^[[:space:]]*$/ { next }
+            { pend = 0 }' | sort -u)
+          [ -n "$names" ] || { echo "::error::no race tests in group 'auditchain' (§8 needs two sealers at once and inserts during sealing on Postgres)"; exit 1; }
+          echo "auditchain race tests: $(printf '%s\n' "$names" | wc -l)"
+          fail=0
+          for t in $names; do
             "$RUNNER_TEMP/run-group.sh" "race-${t}" strict --filter="::${t}\$" || fail=1
           done
           exit $fail
@@ -1685,6 +1843,17 @@ jobs:
       - name: phase 9c scale (RLS on)
         if: matrix.part == 'phases'
         run: '"$RUNNER_TEMP/run-group.sh" scale lenient --group=scale --exclude-group perf --exclude-group race'
+      # Phase 9d-B (PHASE-9D-CONTRACT §4, §8, S399–S406): `auditchain` with RLS on — the app role can only SELECT/INSERT
+      # audit rows, storeplix_admin can't UPDATE/DELETE/TRUNCATE them, the guard rejects every change of a sealed row
+      # (SP902) except the FK SET NULL of tenant_id, the sealer runs on pgsql_admin, the verifier reads sealed rows, tampered
+      # copies are made on pgsql_owner. `findings`: platform tables reached only through the admin connection. The raw
+      # catalogue side is the "Audit chain guard + privilege checks" step (core). Must not be empty.
+      - name: phase 9d-B auditchain (RLS on)
+        if: matrix.part == 'phases'
+        run: '"$RUNNER_TEMP/run-group.sh" auditchain lenient --group=auditchain --exclude-group perf --exclude-group race'
+      - name: phase 9d-B findings (RLS on)
+        if: matrix.part == 'phases'
+        run: '"$RUNNER_TEMP/run-group.sh" findings lenient --group=findings --exclude-group perf --exclude-group race'
       # §2.8 / §20.1: checkout p95 < 300 ms with RLS on (CheckoutPerfTest, group checkout-perf).
       - name: checkout p95 budget (RLS on)
         if: matrix.part == 'core'

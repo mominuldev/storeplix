@@ -191,3 +191,46 @@ left out in report-only and on `*.localhost`. HSTS needs `HSTS_ENABLED=true` **a
 **API / storefront hosts:** `conf.d/api.conf`, `spa.conf` (local only) and `storefront.conf` need
 `conf.d/security-headers.conf` mounted with them (the whole `conf.d` directory, as in `docker-compose.yml`). nginx adds the
 shared headers only when the upstream sent none, and hides `X-Powered-By`; the API image runs with `expose_php=Off`.
+
+## 10. Hash-chained audit log and Security page (Phase 9d-B)
+PHASE-9D-CONTRACT §4, P9D-15 – P9D-24; incidents: [SECURITY-INCIDENT.md §3, §3a, §10](SECURITY-INCIDENT.md#3-audit-chain-broken-audit_chain_broken).
+
+**No new process.** The one `scheduler` (app-1 only, `schedule:work`, §5) runs the new entries of
+`apps/api/routes/console.php`, all `onOneServer`:
+
+| Command | When | Notes |
+|---|---|---|
+| `audit:seal` | every minute | chains new `audit_logs` rows (≤ 60 s per run); alert `audit_seal_stale` after 15 min behind |
+| `audit:anchor` | daily 00:15 UTC | checkpoints + one anchor → `audit_chain_anchors`, Loki line `audit.chain_anchor`, private disk `platform/audit-anchors/{date}.json` |
+| `audit:verify-chain --scope=incremental` / `--scope=full` | nightly 03:00 Asia/Dhaka / Fridays 03:00 Asia/Dhaka | staff can also start one (queued on `platform`); alert `audit_chain_broken` when the last finished one failed |
+| `security:pull-dependency-audit` | hourly | outbound HTTPS to `api.github.com` + GitHub's artifact download host; no-op while `GITHUB_AUDIT_TOKEN` is empty |
+
+After the deploy that ships the `2026_12_20_*` migrations: `docker compose -f compose.prod.yml exec scheduler php artisan
+schedule:list | grep -E 'audit:|security:'` lists the four; within 2 minutes the audit log shows new rows as *sealed*.
+Rows written before the migration stay **legacy** (unchained, by design, Q441).
+
+**Env** (one env file, §9): `AUDIT_CHAIN_ENABLED=true` (false only in an emergency, decided by the platform lead,
+SECURITY-INCIDENT §3); `GITHUB_AUDIT_TOKEN` + `GITHUB_AUDIT_REPOSITORY` (SECURITY-INCIDENT §10). Egress from app-1 must
+allow `api.github.com:443` and the artifact host GitHub redirects to (the API pins the allowed hosts; nothing else).
+
+**Private bucket for anchors.** In production `PRIVATE_DISK` is the shared private S3-compatible bucket (RUNBOOK §4). The
+anchors live under `platform/audit-anchors/` in it and are only worth something if they can't be silently overwritten:
+- turn on **bucket versioning** (S3 `PutBucketVersioning Status=Enabled`, or the provider's equivalent) before 9d-B goes
+  live, and keep non-current versions of `platform/audit-anchors/` for at least **400 days** (lifecycle rule scoped to
+  that prefix; other prefixes keep their own rules — exports and documents are pruned by the app);
+- the app's bucket credentials need `PutObject`/`GetObject` on the prefix, but **no** `DeleteObjectVersion` /
+  `PutLifecycleConfiguration` / `PutBucketVersioning`; those stay with the platform admin account;
+- object lock / WORM and external notarisation are out of scope (Q442); if the provider offers object lock in
+  governance mode for that prefix, it is a cheap later hardening — record it in OPEN-QUESTIONS rather than enabling it
+  ad hoc.
+Locally (`PRIVATE_DISK=local`) the files land in `apps/api/storage/app/private/platform/audit-anchors/` (no versioning;
+fine for development).
+
+**Grants (checked by CI `api-rls`).** After the migration the guard trigger `audit_logs_guard` is on `audit_logs` and every
+partition (new monthly partitions inherit it), `storeplix_admin` has no UPDATE/DELETE/TRUNCATE on `audit_logs`, and the
+app role has no privilege on `audit_chain_*`, `dependency_*`, `security_findings`, `security_finding_events`. A
+production check after the deploy, as the DB superuser:
+```bash
+docker compose -f compose.prod.yml exec -T postgres psql -U postgres -d storeplix -AtX -c \
+  "select has_table_privilege('storeplix_admin','public.audit_logs','UPDATE') or has_table_privilege('storeplix_admin','public.audit_logs','DELETE') or has_table_privilege('storeplix_admin','public.audit_logs','TRUNCATE')"   # f
+```

@@ -462,3 +462,69 @@ tests:
             exp_annotations:
               summary: No report from the backup host for more than 1 h
               runbook: docs/deployment/ALERTS.md#storeplixbackupreportmissing
+
+  # --- audit_chain_broken: last finished verification passed → quiet; failed → fires; no verification yet → quiet.
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_audit_chain_last_verify_ok'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixAuditChainBroken
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_audit_chain_last_verify_ok'
+        values: '1 1 0x8'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixAuditChainBroken
+        exp_alerts:
+          - exp_labels:
+              severity: sev1
+              rule: audit_chain_broken
+              component: postgres
+            exp_annotations:
+              summary: The last finished audit chain verification found a break (possible tampering)
+              runbook: docs/deployment/ALERTS.md#audit_chain_broken
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_audit_oldest_unsealed_seconds'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixAuditChainBroken
+        exp_alerts: []
+
+  # --- audit_seal_stale: oldest unsealed row 14 min (840 s) → quiet; exactly 900 s → quiet (> not >=); 16 min → fires.
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_audit_oldest_unsealed_seconds'
+        values: '840x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixAuditSealStale
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_audit_oldest_unsealed_seconds'
+        values: '900x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixAuditSealStale
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'storeplix_audit_oldest_unsealed_seconds'
+        values: '960x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreplixAuditSealStale
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              rule: audit_seal_stale
+              component: scheduler
+            exp_annotations:
+              summary: Oldest unsealed audit row is older than 15 min (audit:seal not keeping up)
+              runbook: docs/deployment/ALERTS.md#audit_seal_stale
