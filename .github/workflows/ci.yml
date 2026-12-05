@@ -31,6 +31,9 @@ jobs:
       themes: ${{ steps.filter.outputs.themes }}
       observability: ${{ steps.filter.outputs.observability }}
       backups: ${{ steps.filter.outputs.backups }}
+      replica: ${{ steps.filter.outputs.replica }}
+      cache: ${{ steps.filter.outputs.cache }}
+      load: ${{ steps.filter.outputs.load }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -75,6 +78,29 @@ jobs:
               - 'apps/api/config/backups.php'
               - 'apps/api/config/database.php'
               - 'apps/api/routes/api.php'
+              - 'docker-compose.yml'
+              - '.github/workflows/ci.yml'
+            # Phase 9c (PHASE-9C-CONTRACT §2.4, §5.3): the streaming-replica profile, its scripts and the roles it reuses.
+            replica:
+              - 'infrastructure/replica/**'
+              - 'infrastructure/docker/postgres/**'
+              - 'infrastructure/loadtest/tests/check-profiles.py'
+              - 'docker-compose.yml'
+              - '.github/workflows/ci.yml'
+            # Phase 9c (§4.2): the storefront ISR / data cache Redis.
+            cache:
+              - 'infrastructure/redis-cache/**'
+              - 'apps/storefront/lib/shared-cache/**'
+              - 'apps/storefront/tests/shared-cache-redis.test.ts'
+              - 'pnpm-lock.yaml'
+              - 'infrastructure/loadtest/tests/check-profiles.py'
+              - 'docker-compose.yml'
+              - '.github/workflows/ci.yml'
+            # Phase 9c (§5): k6 scripts, their guard tests and the loadtest profile.
+            load:
+              - 'tests/load/**'
+              - 'infrastructure/loadtest/**'
+              - 'infrastructure/nginx/**'
               - 'docker-compose.yml'
               - '.github/workflows/ci.yml'
 
@@ -852,6 +878,21 @@ jobs:
           DB_CONNECTION: pgsql
           DB_DATABASE: storeplix_test
           CACHE_STORE: array
+      # Phase 9c (PHASE-9C-CONTRACT §7): the `scale` group (replica helper and its fallbacks, audit_logs partitioning,
+      # audit:ensure-partitions, load:seed / load:clean refusals) on Postgres. Must not be empty. Tests that need a live
+      # standby skip here (no replica in this job); the live standby is proven by the `replica-standby` job.
+      - name: phase 9c scale (postgres)
+        run: |
+          mkdir -p build
+          php artisan test --group=scale --exclude-group perf --exclude-group race --log-junit build/scale-pg.xml; status=$?
+          ran=$(grep -o 'tests="[0-9]*"' build/scale-pg.xml | head -1 | grep -o '[0-9]*' || echo 0)
+          echo "scale tests executed (postgres): ${ran}"
+          [ "${ran:-0}" -ge 1 ] || { echo "::error::no tests in group 'scale' on Postgres"; exit 1; }
+          exit $status
+        env:
+          DB_CONNECTION: pgsql
+          DB_DATABASE: storeplix_test
+          CACHE_STORE: array
 
   # Phase 4 (PHASE-4-CONTRACT §5.4, §12, §15.4): perf group on the Postgres service. Fails the build when
   # the 5 000-row product import (validate + run) takes > 120 s, or the parallel stock-adjustment test
@@ -1342,9 +1383,29 @@ jobs:
                         join pg_namespace n on n.oid = c.relnamespace and n.nspname = col.table_schema
                         where col.table_schema = 'public' and col.column_name = 'tenant_id'
                           and c.relname not in (${subject})
+                          and not c.relispartition
                           and not (c.relrowsecurity and c.relforcerowsecurity
                                    and exists (select 1 from pg_policy p where p.polrelid = c.oid))")
           [ -n "$unforced" ] && { echo "::error::tenant tables without forced RLS + policy: ${unforced}"; fail=1; }
+          # PHASE-9C P9C-5 / S380 (mirrors RlsCoverageTest::test_partitions_are_closed_to_direct_access): partitions,
+          # found through pg_inherits (not by name), are closed to direct access: RLS enabled + forced, NO policy, and no
+          # privilege for storeplix_app, storeplix_admin or PUBLIC. All access goes through the parent's policies.
+          parts=$(q "select count(*) from pg_inherits i join pg_class c on c.oid = i.inhrelid join pg_namespace n on n.oid = c.relnamespace
+                     where n.nspname = 'public' and i.inhparent = 'public.audit_logs'::regclass")
+          echo "audit_logs partitions: ${parts}"
+          [ "${parts:-0}" -ge 5 ] || { echo "::error::audit_logs has ${parts} partitions (want legacy + default + 3 months ahead)"; fail=1; }
+          open_parts=$(q "select string_agg(c.relname, ', ') from pg_inherits i join pg_class c on c.oid = i.inhrelid
+                          join pg_namespace n on n.oid = c.relnamespace
+                          where n.nspname = 'public' and c.relkind in ('r','p')
+                            and (not (c.relrowsecurity and c.relforcerowsecurity)
+                                 or exists (select 1 from pg_policy p where p.polrelid = c.oid)
+                                 or has_table_privilege('storeplix_app', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                                 or has_table_privilege('storeplix_admin', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                                 or exists (select 1 from aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a where a.grantee = 0))")
+          [ -n "$open_parts" ] && { echo "::error::partitions open to direct access (P9C-5): ${open_parts}"; fail=1; }
+          other_parents=$(q "select string_agg(distinct p.relname, ', ') from pg_inherits i join pg_class p on p.oid = i.inhparent
+                             join pg_namespace n on n.oid = p.relnamespace where n.nspname = 'public' and p.relkind = 'p' and p.relname <> 'audit_logs'")
+          [ -n "$other_parents" ] && { echo "::error::only audit_logs may be partitioned (PHASE-9C): ${other_parents}"; fail=1; }
           tables=$(q "select count(distinct table_name) from information_schema.columns where table_schema = 'public' and column_name = 'tenant_id'")
           echo "tenant tables: ${tables}"
           [ "${tables:-0}" -lt 1 ] && { echo "::error::no tenant tables found"; fail=1; }
@@ -1593,6 +1654,13 @@ jobs:
       - name: phase 9b backups (RLS on, must not skip)
         if: matrix.part == 'phases'
         run: '"$RUNNER_TEMP/run-group.sh" backups strict --group=backups --exclude-group perf --exclude-group race'
+      # Phase 9c (PHASE-9C-CONTRACT §7, S378–S382): the `scale` group with RLS on, as storeplix_app: replica sessions
+      # (read-only, tenant GUCs before the first query, after reconnects and tenant switches), partition privileges and
+      # forced RLS on every partition, the definer function. Must not be empty. Lenient: tests that need a live standby
+      # may skip here (this job has none).
+      - name: phase 9c scale (RLS on)
+        if: matrix.part == 'phases'
+        run: '"$RUNNER_TEMP/run-group.sh" scale lenient --group=scale --exclude-group perf --exclude-group race'
       # §2.8 / §20.1: checkout p95 < 300 ms with RLS on (CheckoutPerfTest, group checkout-perf).
       - name: checkout p95 budget (RLS on)
         if: matrix.part == 'core'
@@ -2366,14 +2434,326 @@ jobs:
           docker network ls --format '{{.Name}}' | grep -E '^storeplix-drill-' | xargs -r docker network rm || true
           docker compose down -v --remove-orphans || true
 
+  # Phase 9c (PHASE-9C-CONTRACT §2.4, §7 INFRA, ADR 0033, docs/deployment/READ-REPLICA.md): the `replica` profile on
+  # real containers. The standby streams through its slot, replays, rejects writes and DDL, survives a standby restart,
+  # FAILS its health check while the primary is down and catches up when it is back; the replication role has no SQL
+  # access; the slot is capped; no password is in a process argument, postgresql.auto.conf or any log of this job.
+  replica-standby:
+    name: replica (streaming standby, replay, write rejection, restart)
+    needs: changes
+    if: needs.changes.outputs.replica == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # CI-only values; every log of this job is grepped for them at the end.
+      POSTGRES_PASSWORD: ci-replica-superuser-6c1f2a
+      STOREPLIX_REPLICATION_PASSWORD: ci-replication-pass-93be7d40
+      STOREPLIX_APP_PASSWORD: ci-replica-app-5d0e
+      STOREPLIX_OWNER_PASSWORD: ci-replica-owner-1a7c
+      STOREPLIX_ADMIN_PASSWORD: ci-replica-admin-8f42
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck infrastructure/replica
+        run: |
+          shellcheck --version | head -2
+          shellcheck -x infrastructure/replica/*.sh infrastructure/replica/tests/*.sh
+      - name: compose profile (replica) is isolated, 127.0.0.1 only, own volumes, pinned images
+        run: |
+          cfg=$(mktemp -d)
+          trap 'rm -rf "$cfg"' EXIT
+          COMPOSE_PROFILES='' docker compose config --format json > "$cfg/default.json"
+          docker compose --profile replica config --format json > "$cfg/replica.json"
+          python3 infrastructure/loadtest/tests/check-profiles.py "$cfg/default.json" "replica=$cfg/replica.json"
+      - name: Start the replica profile (own primary + standby)
+        run: docker compose --profile replica up -d --wait --wait-timeout 300 postgres-replica-primary postgres-replica
+      - name: Live check (stream, replay, read-only, restart, primary outage)
+        run: |
+          set -o pipefail
+          infrastructure/replica/tests/replica-check.sh 2>&1 | tee "$RUNNER_TEMP/replica-check.out"
+        env:
+          COMPOSE: docker compose --profile replica
+      - name: No secret in any output
+        if: always()
+        run: |
+          docker compose --profile replica logs --no-color > "$RUNNER_TEMP/compose.log" 2>&1 || true
+          docker compose --profile replica exec -T postgres-replica sh -c 'cat "$PGDATA/postgresql.auto.conf"' > "$RUNNER_TEMP/auto-conf.log" 2>&1 || true
+          leaks=0
+          for v in "$POSTGRES_PASSWORD" "$STOREPLIX_REPLICATION_PASSWORD" "$STOREPLIX_APP_PASSWORD" "$STOREPLIX_ADMIN_PASSWORD"; do
+            if grep -lF -- "$v" "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/*.out 2>/dev/null; then echo "::error::a secret value appears in the files above"; leaks=1; fi
+          done
+          [ "$leaks" = 0 ] && echo "no secret found in $(find "$RUNNER_TEMP" -maxdepth 1 -type f | wc -l) files"
+          exit $leaks
+      - if: failure()
+        name: Diagnostics
+        run: |
+          docker compose --profile replica ps -a || true
+          docker compose --profile replica logs --no-color --tail 200 || true
+      - if: always()
+        name: Clean up (CI runner only)
+        run: docker compose --profile replica down -v --remove-orphans || true
+
+  # Phase 9c (PHASE-9C-CONTRACT §2.1, §7 API, §7.2 AC 1, S378/S379): the API against a LIVE standby. The replica profile's
+  # primary gets both app roles from 01-roles.sql at init (streaming copies them to the standby), the API migrates and
+  # seeds the primary as the owner, then: the real PgReplicaProbe and ReplicaDb (infrastructure/replica/tests/
+  # api-live-check.php: standby in recovery, streaming visible to storeplix_admin, idle primary is not lag, reads served
+  # by the standby, no tenant = no rows, writes rejected), the Pest `scale` group with DB_REPLICA_HOST/PORT on the standby,
+  # and, with the standby stopped, the fallback to the primary.
+  replica-api:
+    name: api on a live standby (real probe, fallback, scale group)
+    needs: changes
+    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.replica == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/api
+    env:
+      # Compose interpolation (replica profile). CI-only values. Name ends in _test like the other Postgres jobs.
+      POSTGRES_DB: storeplix_replica_test
+      POSTGRES_PASSWORD: ci-replica-superuser-6c1f2a
+      STOREPLIX_REPLICATION_PASSWORD: ci-replication-pass-93be7d40
+      STOREPLIX_OWNER_PASSWORD: ci-owner
+      STOREPLIX_APP_PASSWORD: ci-app
+      STOREPLIX_ADMIN_PASSWORD: ci-admin
+      # Laravel: the app role on the replica profile's primary, the standby as DB_REPLICA_HOST.
+      APP_ENV: testing
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5434
+      DB_DATABASE: storeplix_replica_test
+      DB_USERNAME: storeplix_app
+      DB_PASSWORD: ci-app
+      DB_OWNER_USERNAME: storeplix_owner
+      DB_OWNER_PASSWORD: ci-owner
+      DB_ADMIN_USERNAME: storeplix_admin
+      DB_ADMIN_PASSWORD: ci-admin
+      DB_REPLICA_HOST: 127.0.0.1
+      DB_REPLICA_PORT: 5435
+      DB_REPLICA_MAX_LAG_SECONDS: 10
+      TENANCY_RLS: 'true'
+      CACHE_STORE: array
+      QUEUE_CONNECTION: sync
+      SESSION_DRIVER: array
+      STOREFRONT_REVALIDATE_URL: ''
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the replica profile (own primary + standby)
+        working-directory: .
+        run: docker compose --profile replica up -d --wait --wait-timeout 300 postgres-replica-primary postgres-replica
+      - name: Both app roles exist on the primary and on the standby
+        working-directory: .
+        run: |
+          # SQL on stdin: no shell quoting inside the container.
+          sq() { docker compose --profile replica exec -T "$1" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'; }
+          for svc in postgres-replica-primary postgres-replica; do
+            r=$(sq "$svc" <<'SQL'
+          SELECT count(*) FILTER (WHERE rolname IN ('storeplix_owner', 'storeplix_app', 'storeplix_admin')) || '/' ||
+                 count(*) FILTER (WHERE rolname = 'storeplix_app' AND (rolsuper OR rolbypassrls)) FROM pg_roles;
+          SQL
+            )
+            echo "${svc}: roles/app-bypass = ${r}"
+            [ "$r" = "3/0" ] || { echo "::error::${svc}: app roles missing or storeplix_app can bypass RLS"; exit 1; }
+          done
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, intl, pdo_pgsql, redis, bcmath, zip, pcntl, posix
+          ini-values: memory_limit=1G
+          coverage: none
+          tools: composer:v2
+      - name: Composer cache dir
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Prepare env
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+      - name: Migrate + seed the primary (storeplix_owner)
+        run: php artisan migrate --seed --force --database=pgsql_owner
+      - name: Standby has replayed the migrations
+        working-directory: .
+        run: |
+          for _ in $(seq 1 30); do
+            replayed=$(echo "SELECT to_regclass('public.stores') IS NOT NULL;" | docker compose --profile replica exec -T postgres-replica \
+              sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -At -U "$POSTGRES_USER" -d "$POSTGRES_DB"' || true)
+            docker compose --profile replica exec -T postgres-replica /etc/storeplix/replica/standby-health.sh && [ "$replayed" = t ] && exit 0
+            sleep 2
+          done
+          echo "::error::the standby did not replay the migrations"; exit 1
+      - name: Real probe + ReplicaDb against the live standby
+        run: php ../../infrastructure/replica/tests/api-live-check.php healthy
+      - name: scale group with DB_REPLICA_HOST on the live standby (must not be empty)
+        run: |
+          mkdir -p build
+          php artisan test --group=scale --exclude-group perf --exclude-group race --log-junit build/scale-replica.xml; status=$?
+          ran=$(grep -o 'tests="[0-9]*"' build/scale-replica.xml | head -1 | grep -o '[0-9]*' || echo 0)
+          skipped=$(grep -o 'skipped="[0-9]*"' build/scale-replica.xml | head -1 | grep -o '[0-9]*' || echo 0)
+          echo "scale (live standby): tests=${ran} skipped=${skipped} exit=${status}"
+          [ "${ran:-0}" -ge 1 ] || { echo "::error::no tests in group 'scale'"; exit 1; }
+          exit $status
+      - name: Standby stopped → reads fall back to the primary
+        run: |
+          docker compose --project-directory "$GITHUB_WORKSPACE" --profile replica stop postgres-replica
+          php ../../infrastructure/replica/tests/api-live-check.php down
+          docker compose --project-directory "$GITHUB_WORKSPACE" --profile replica start postgres-replica
+      - if: failure()
+        name: Diagnostics
+        working-directory: .
+        run: |
+          docker compose --profile replica ps -a || true
+          docker compose --profile replica logs --no-color --tail 100 || true
+          tail -100 apps/api/storage/logs/*.log 2>/dev/null || true
+      - if: always()
+        name: Clean up (CI runner only)
+        working-directory: .
+        run: docker compose --profile replica down -v --remove-orphans || true
+
+  # Phase 9c (PHASE-9C-CONTRACT §4.2, §7 INFRA, P9C-6/P9C-7, S385): `redis-cache` live, with a small maxmemory. Checks the
+  # running server (volatile-lru, maxmemory, no RDB/AOF, NOAUTH without a password, passwords not arguments, the
+  # `storefront` ACL user limited to spsf:* without dangerous/admin commands) and that
+  # under memory pressure TTL'd entries are evicted while every key without a TTL (tag markers) stays.
+  storefront-cache:
+    name: storefront cache redis (settings, auth, eviction keeps tag markers)
+    needs: changes
+    if: needs.changes.outputs.cache == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      REDIS_CACHE_PASSWORD: ci-cache-password-4b9e17a2c3
+      REDIS_CACHE_OPS_PASSWORD: ci-cache-ops-password-71d0e95f
+      REDIS_CACHE_MAXMEMORY: 8mb
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck infrastructure/redis-cache
+        run: shellcheck -x infrastructure/redis-cache/*.sh infrastructure/redis-cache/tests/*.sh
+      - name: compose profile (storefront-cache) is isolated, 127.0.0.1 only, pinned image
+        run: |
+          cfg=$(mktemp -d)
+          trap 'rm -rf "$cfg"' EXIT
+          COMPOSE_PROFILES='' docker compose config --format json > "$cfg/default.json"
+          docker compose --profile storefront-cache config --format json > "$cfg/cache.json"
+          python3 infrastructure/loadtest/tests/check-profiles.py "$cfg/default.json" "storefront-cache=$cfg/cache.json"
+          # The dev override still resolves.
+          docker compose -f docker-compose.yml -f infrastructure/redis-cache/compose.dev-storefront.yml --profile storefront-cache config -q
+      - name: Start redis-cache (8 MB)
+        run: docker compose --profile storefront-cache up -d --wait --wait-timeout 120 redis-cache
+      - name: Live check (settings, auth, eviction under pressure)
+        run: |
+          set -o pipefail
+          infrastructure/redis-cache/tests/eviction-check.sh 2>&1 | tee "$RUNNER_TEMP/eviction-check.out"
+        env:
+          COMPOSE: docker compose --profile storefront-cache
+      # SF's shared-cache tests against this real, ACL'd Redis as the `storefront` user (the file skips without the URL,
+      # so here a skip fails the job). Proves the handler's commands and key names fit the ACL.
+      - uses: pnpm/action-setup@v4   # version from root package.json "packageManager"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter '@storeplix/storefront...'
+      - name: storefront shared-cache tests on the real cache Redis (must not skip)
+        run: |
+          out="$RUNNER_TEMP/sf-cache-junit.xml"
+          SF_CACHE_TEST_REDIS_URL="redis://storefront:${REDIS_CACHE_PASSWORD}@127.0.0.1:${REDIS_CACHE_PORT:-6380}/0" \
+            pnpm --filter @storeplix/storefront exec vitest run tests/shared-cache-redis.test.ts \
+            --reporter=default --reporter=junit --outputFile.junit="$out"; status=$?
+          ran=$(grep -o 'tests="[0-9]*"' "$out" | head -1 | grep -o '[0-9]*' || echo 0)
+          skipped=$(grep -o 'skipped="[0-9]*"' "$out" | head -1 | grep -o '[0-9]*' || echo 0)
+          echo "shared-cache-redis: tests=${ran} skipped=${skipped} exit=${status}"
+          [ "${ran:-0}" -ge 1 ] && [ "${skipped:-0}" = 0 ] || { echo "::error::shared-cache-redis tests did not run fully"; exit 1; }
+          exit $status
+      - name: A wrong maxmemory or a short password is refused at start
+        run: |
+          for bad in 'REDIS_CACHE_PASSWORD=short' 'REDIS_CACHE_OPS_PASSWORD=ci-cache-password-4b9e17a2c3' 'REDIS_CACHE_MAXMEMORY=unbounded'; do
+            out=$(env "$bad" docker compose --profile storefront-cache run --rm --no-deps -T redis-cache 2>&1 || true)
+            echo "$out" | grep -q 'redis-cache: ERROR' || { echo "::error::start was not refused with ${bad%%=*}"; echo "$out"; exit 1; }
+            echo "refused: ${bad%%=*}"
+          done
+      - name: No secret in any output
+        if: always()
+        run: |
+          docker compose --profile storefront-cache logs --no-color > "$RUNNER_TEMP/compose.log" 2>&1 || true
+          for v in "$REDIS_CACHE_PASSWORD" "$REDIS_CACHE_OPS_PASSWORD"; do
+            if grep -lF -- "$v" "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/*.out 2>/dev/null; then
+              echo "::error::a cache password appears in the files above"; exit 1
+            fi
+          done
+      - if: always()
+        name: Clean up (CI runner only)
+        run: docker compose --profile storefront-cache down -v --remove-orphans || true
+
+  # Phase 9c (PHASE-9C-CONTRACT §5.2, §5.3, S386): every k6 script must pass `k6 inspect` with THE pinned k6 (the `k6`
+  # service of docker-compose.yml), and the job fails when there is none. The target-guard tests run with the pinned
+  # Node of the load profile, without network. The full load test never runs in CI (P9C-11).
+  load-scripts:
+    name: load scripts (k6 inspect, target guard tests, loadtest profile)
+    needs: changes
+    if: needs.changes.outputs.load == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck infrastructure/loadtest
+        run: shellcheck -x infrastructure/loadtest/*.sh
+      - name: compose profile (loadtest) is isolated, internal back end, fakes only, pinned images
+        id: images
+        run: |
+          cfg=$(mktemp -d)
+          trap 'rm -rf "$cfg"' EXIT
+          COMPOSE_PROFILES='' docker compose config --format json > "$cfg/default.json"
+          docker compose --profile loadtest config --format json > "$cfg/loadtest.json"
+          python3 infrastructure/loadtest/tests/check-profiles.py "$cfg/default.json" "loadtest=$cfg/loadtest.json"
+          k6=$(jq -r '.services.k6.image' "$cfg/loadtest.json")
+          node=$(jq -r '.services["storefront-load-a"].image' "$cfg/loadtest.json")
+          case "$k6" in grafana/k6:[0-9]*@sha256:*) ;; *) echo "::error::k6 must be grafana/k6:<version>@sha256:<digest>: ${k6}"; exit 1 ;; esac
+          echo "k6=${k6}" >> "$GITHUB_OUTPUT"
+          echo "node=${node}" >> "$GITHUB_OUTPUT"
+          echo "k6: ${k6}"
+      - name: nginx -t (api.conf + metrics.conf as mounted by nginx-load)
+        run: |
+          img=$(docker compose --profile loadtest config --format json | jq -r '.services["nginx-load"].image')
+          docker run --rm --add-host api:127.0.0.1 \
+            -v "$PWD/infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$PWD/infrastructure/nginx/conf.d/api.conf:/etc/nginx/conf.d/api.conf:ro" \
+            -v "$PWD/infrastructure/nginx/conf.d/metrics.conf:/etc/nginx/conf.d/metrics.conf:ro" \
+            "$img" nginx -t
+      - name: k6 inspect tests/load/*.js (fails when there is no script)
+        run: |
+          shopt -s nullglob
+          scripts=(tests/load/*.js)
+          [ ${#scripts[@]} -gt 0 ] || { echo "::error::no k6 scripts in tests/load/*.js"; exit 1; }
+          fail=0
+          for s in "${scripts[@]}"; do
+            if docker run --rm --network none -e K6_NO_USAGE_REPORT=true -v "$PWD/tests/load:/scripts:ro" -w /scripts \
+                 "${{ steps.images.outputs.k6 }}" inspect "$(basename "$s")" > "$RUNNER_TEMP/inspect.json"; then
+              echo "ok   $(basename "$s"): $(jq -c '{scenarios: (.options.scenarios // {} | keys), thresholds: (.options.thresholds // {} | keys | length)}' "$RUNNER_TEMP/inspect.json")"
+            else
+              echo "::error::k6 inspect failed: ${s}"; fail=1
+            fi
+          done
+          exit $fail
+      - name: target guard tests (node --test, no network)
+        run: |
+          shopt -s nullglob
+          tests=(tests/load/test/*.test.mjs)
+          [ ${#tests[@]} -gt 0 ] || { echo "::error::no target-guard tests in tests/load/test/"; exit 1; }
+          docker run --rm --network none -v "$PWD/tests/load:/load:ro" -w /load "${{ steps.images.outputs.node }}" \
+            node --test 'test/*.test.mjs'
+
   # Single required status for branch protection.
   ci-ok:
     if: always()
-    needs: [changes, api, api-postgres, api-perf, api-rls, api-documents, web, themes, observability-config, backup-restore]
+    needs: [changes, api, api-postgres, api-perf, api-rls, api-documents, web, themes, observability-config, backup-restore, replica-standby, replica-api, storefront-cache, load-scripts]
     runs-on: ubuntu-latest
     steps:
       - name: Verify job results
         run: |
-          for r in "${{ needs.changes.result }}" "${{ needs.api.result }}" "${{ needs.api-postgres.result }}" "${{ needs.api-perf.result }}" "${{ needs.api-rls.result }}" "${{ needs.api-documents.result }}" "${{ needs.web.result }}" "${{ needs.themes.result }}" "${{ needs.observability-config.result }}" "${{ needs.backup-restore.result }}"; do
+          for r in "${{ needs.changes.result }}" "${{ needs.api.result }}" "${{ needs.api-postgres.result }}" "${{ needs.api-perf.result }}" "${{ needs.api-rls.result }}" "${{ needs.api-documents.result }}" "${{ needs.web.result }}" "${{ needs.themes.result }}" "${{ needs.observability-config.result }}" "${{ needs.backup-restore.result }}" "${{ needs.replica-standby.result }}" "${{ needs.replica-api.result }}" "${{ needs.storefront-cache.result }}" "${{ needs.load-scripts.result }}"; do
             case "$r" in success|skipped) ;; *) echo "job result: $r"; exit 1 ;; esac
           done

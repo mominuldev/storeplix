@@ -1,4 +1,5 @@
 node_modules/
+.pnpm-store/
 dist/
 .next/
 .turbo/
@@ -13,3 +14,6 @@ coverage/
 next-env.d.ts
 test-results/
 playwright-report/
+
+# Phase 9c k6 summaries (PHASE-9C §5.2)
+tests/load/results/

@@ -31,8 +31,10 @@ class RlsCoverageTest extends TestCase
         $withTenantId = collect(DB::select(
             "select distinct c.relname as table_name from pg_attribute a
                join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
-              where n.nspname = current_schema() and c.relkind in ('r', 'p') and a.attname = 'tenant_id' and not a.attisdropped"
+              where n.nspname = current_schema() and c.relkind in ('r', 'p') and a.attname = 'tenant_id' and not a.attisdropped
+                and not c.relispartition"
         ))->pluck('table_name')->diff(RlsTables::PLATFORM_SUBJECT)->sort()->values()->all(); // PHASE-8-9B: subject, not owner
+        // PHASE-9C: partitions are recognised through pg_inherits and checked in test_partitions_are_closed_to_direct_access.
 
         $listed = collect(RlsTables::TENANT)->sort()->values()->all();
         $this->assertSame($listed, $withTenantId, 'RlsTables::TENANT must list exactly the tables with a tenant_id column');
@@ -53,9 +55,45 @@ class RlsCoverageTest extends TestCase
         }
     }
 
+    /**
+     * PHASE-9C P9C-5 / S380: every partition of a tenant table (found through pg_inherits, not by name) has RLS enabled +
+     * forced, NO policy, and no privilege for storeplix_app, storeplix_admin or PUBLIC (direct access would skip the
+     * parent's policies). The parent keeps its policies and grants.
+     */
+    public function test_partitions_are_closed_to_direct_access(): void
+    {
+        $partitions = collect(DB::select(
+            "select c.relname, p.relname as parent, c.relrowsecurity, c.relforcerowsecurity,
+                    (select count(*) from pg_policy x where x.polrelid = c.oid) as policies,
+                    has_table_privilege('storeplix_app', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') as app,
+                    has_table_privilege('storeplix_admin', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') as admin,
+                    exists (select 1 from aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a where a.grantee = 0) as public
+               from pg_inherits i join pg_class c on c.oid = i.inhrelid join pg_class p on p.oid = i.inhparent
+               join pg_namespace n on n.oid = c.relnamespace where n.nspname = current_schema() and c.relkind in ('r', 'p')"
+        ));
+
+        $this->assertSame(['audit_logs'], $partitions->pluck('parent')->unique()->values()->all(), 'only audit_logs is partitioned (PHASE-9C)');
+        $this->assertContains('audit_logs_legacy', $partitions->pluck('relname')->all());
+        $this->assertContains('audit_logs_default', $partitions->pluck('relname')->all());
+        $this->assertGreaterThanOrEqual(5, $partitions->count(), 'legacy + default + 3 months ahead');
+        foreach ($partitions as $p) {
+            $this->assertTrue((bool) $p->relrowsecurity && (bool) $p->relforcerowsecurity, "{$p->relname}: RLS not enabled + forced");
+            $this->assertSame(0, (int) $p->policies, "{$p->relname}: a partition must have no policy");
+            $this->assertFalse((bool) $p->app, "{$p->relname}: storeplix_app has a direct privilege");
+            $this->assertFalse((bool) $p->admin, "{$p->relname}: storeplix_admin has a direct privilege");
+            $this->assertFalse((bool) $p->public, "{$p->relname}: PUBLIC has a privilege");
+        }
+        $parent = DB::selectOne("select c.relkind, has_table_privilege('storeplix_app', c.oid, 'SELECT') as s, has_table_privilege('storeplix_app', c.oid, 'INSERT') as i,
+            has_table_privilege('storeplix_app', c.oid, 'UPDATE') as u, has_table_privilege('storeplix_app', c.oid, 'DELETE') as d from pg_class c where c.oid = 'audit_logs'::regclass");
+        $this->assertSame('p', $parent->relkind);
+        $this->assertSame([true, true, false, false], [(bool) $parent->s, (bool) $parent->i, (bool) $parent->u, (bool) $parent->d], 'app: SELECT, INSERT only on the parent');
+    }
+
     public function test_every_table_is_classified_as_tenant_or_platform(): void
     {
-        $tables = collect(DB::select('select tablename from pg_tables where schemaname = current_schema()'))->pluck('tablename');
+        // PHASE-9C: partitions are covered by their parent's classification.
+        $tables = collect(DB::select('select c.relname as tablename from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = current_schema() and c.relkind in (\'r\', \'p\') and not c.relispartition'))->pluck('tablename');
         $unclassified = $tables->diff([...RlsTables::TENANT, ...RlsTables::PLATFORM])->values()->all();
 
         $this->assertSame([], $unclassified, 'add new tables to RlsTables::TENANT (with RLS) or ::PLATFORM');

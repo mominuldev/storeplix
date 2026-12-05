@@ -8,14 +8,20 @@ use App\Domain\Admin\Tenants\AdminPresenter;
 use App\Domain\Admin\Tenants\TenantDirectory;
 use App\Domain\Tenancy\Models\AuditLog;
 use App\Domain\Tenancy\Support\PlatformDb;
+use App\Domain\Tenancy\Support\ReplicaDb;
+use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 /**
  * PHASE-8-1 §6.5 platform audit log (`39:16118`) and the merchant-detail Audit tab, on the admin connection (P8-6),
  * cursor pagination newest first. Staff see actor names and e-mails (the merchant log hides them, S81).
+ * PHASE-9C §2.2 (Q425): the rows and actor names are read from the replica when it is healthy (ReplicaDb, platform
+ * role); the tenant lookup (404) and the shop references stay on the primary.
  */
 class AdminAuditLogController
 {
@@ -45,10 +51,31 @@ class AdminAuditLogController
             'filter.impersonation' => ['sometimes', 'boolean'],
         ]);
         $filter = (array) ($input['filter'] ?? []);
+        $tenantId ??= isset($filter['tenant']) ? strtolower($filter['tenant']) : null;
 
+        [$page, $rows, $actors] = app(ReplicaDb::class)->platformRead(fn (?string $connection) => $this->page($connection, $input, $filter, $tenantId));
+        $shops = AdminPresenter::shopRefs($rows->pluck('tenant_id')->filter()->map(fn ($id) => (string) $id)->values()->all());
+
+        return AdminPresenter::json([
+            'data' => $rows->map(fn (AuditLog $log) => self::row($log, $actors->all(), $shops))->all(),
+            'meta' => [
+                'next_cursor' => $page->nextCursor()?->encode(),
+                'prev_cursor' => $page->previousCursor()?->encode(),
+                'per_page' => $page->perPage(),
+            ],
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @param  array<string, mixed>  $filter
+     * @return array{0: CursorPaginator<int, AuditLog>, 1: Collection<int, AuditLog>, 2: Collection<string, object>}
+     */
+    private function page(?string $connection, array $input, array $filter, ?string $tenantId): array
+    {
         // cross-tenant: admin audit log
-        $query = PlatformDb::reroute(AuditLog::query());
-        if (($tenantId ??= isset($filter['tenant']) ? strtolower($filter['tenant']) : null) !== null) {
+        $query = ReplicaDb::on(PlatformDb::reroute(AuditLog::query()), $connection);
+        if ($tenantId !== null) {
             $query->where('tenant_id', $tenantId);
         }
         if (isset($filter['actor'])) {
@@ -74,19 +101,11 @@ class AdminAuditLogController
             ->cursorPaginate((int) ($input['per_page'] ?? 25), ['*'], 'cursor', $input['cursor'] ?? null);
         $rows = collect($page->items());
 
-        $db = PlatformDb::connection();
+        $db = $connection !== null ? DB::connection($connection) : PlatformDb::connection();
         $actors = $db->table('users')->whereIn('id', $rows->pluck('actor_id')->filter()->unique()->values()->all())
             ->get(['id', 'name', 'email'])->keyBy('id');
-        $shops = AdminPresenter::shopRefs($rows->pluck('tenant_id')->filter()->map(fn ($id) => (string) $id)->values()->all());
 
-        return AdminPresenter::json([
-            'data' => $rows->map(fn (AuditLog $log) => self::row($log, $actors->all(), $shops))->all(),
-            'meta' => [
-                'next_cursor' => $page->nextCursor()?->encode(),
-                'prev_cursor' => $page->previousCursor()?->encode(),
-                'per_page' => $page->perPage(),
-            ],
-        ]);
+        return [$page, $rows, $actors];
     }
 
     /**

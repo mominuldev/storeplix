@@ -125,3 +125,6 @@ Schedule::command('health:prune')->dailyAt('03:55')->timezone('UTC')->withoutOve
 // reports run on the backup host (systemd timers), never here; `backups:fake`, `verify-restore`, `export-tenant-rows`
 // and `record-tenant-recovery` are manual.
 Schedule::command('backups:prune')->dailyAt('04:05')->timezone('UTC')->withoutOverlapping()->onOneServer();
+
+// Phase 9c (PHASE-9C §3.2): audit_logs monthly partitions, 3 months ahead, through the owner's definer function.
+Schedule::command('audit:ensure-partitions --months=3')->dailyAt('02:50')->timezone('UTC')->withoutOverlapping()->onOneServer();

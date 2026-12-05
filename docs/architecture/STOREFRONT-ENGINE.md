@@ -163,6 +163,31 @@ HTML (Phase 9), the same listener purges by Cloudflare cache tag `store-{id}` (`
 Stock levels on PDP are fetched client-side (`/storefront/products/{slug}/availability`, no-store) so stock changes
 don't invalidate HTML.
 
+### 5.1 Shared cache across replicas (Phase 9c, PHASE-9C-CONTRACT §4.1, ADR 0033)
+When `STOREFRONT_CACHE_REDIS_URL` is set, every `next start` replica uses the Redis-backed `cacheHandler` in
+`apps/storefront/lib/shared-cache/` with `cacheMaxMemorySize: 0`, so no replica keeps a private copy. Unset, Next's default
+per-process cache is used. `next.config.ts` is a function of the Next phase: the handler is never configured during
+`next build`, so a build never opens Redis.
+- **Keys** (dedicated `volatile-lru` Redis, ADR 0033): entries `spsf:{buildId}:e:{sha256(key)}`, always with a TTL
+  (Next's expiry capped at `STOREFRONT_CACHE_MAX_TTL`, default 86400); tag markers `spsf:{buildId}:t:{tag}`, a ZSET scored
+  in Redis `TIME`, **no TTL**, only ever raised (`ZADD GT`); build registry `spsf:builds`, a ZSET of build id → last use,
+  **no TTL**. Markers and the registry are the only keys without a TTL; size `maxmemory` for them.
+- **Build id:** `.next/BUILD_ID`, shared by every replica that runs the same build output; optional `STOREFRONT_BUILD_ID`
+  feeds `generateBuildId` when one release is built more than once.
+- **Rolling deploys:** each build registers itself on every lookup; an invalidation writes markers for every build seen
+  in the last 8 days, so both the old and new build drop the content. Builds idle longer are pruned (keys deleted) at
+  most once an hour.
+- **Ordering:** a lookup records Redis `TIME` as the entry's start; an entry is a miss when any stored, explicit or soft
+  tag was expired at or after that start. A fetch that began before an invalidation and is stored after it is a miss.
+  Remaining races (cache flush or Redis restart mid-fetch, a build revived after 8+ idle days during a prune, a Redis
+  clock jump backwards, stale-only profile approximation) are bounded by the fetch `revalidate` window (60–300 s).
+- **Invalidation:** in shared mode `/api/revalidate` awaits the Redis write itself rather than Next's `revalidateTag`,
+  because in Next 16.4 a handler error can't reach the route. A failed write returns 503 `revalidate_failed`;
+  `RevalidateStorefront` retries it (5 tries). Repeating an invalidation is harmless.
+- **Fail open:** 250 ms per operation, lazy connection, no offline queue. With Redis down, pages render uncached and
+  invalidation returns 503. Responses with `no-store` or `set-cookie` are never stored. Optimised images
+  (`images.customCacheHandler`) stay in each replica's local cache.
+
 ## 6. SEO
 - `generateMetadata` per route: title template `%s · {store.name}`, description, canonical = `StorefrontConfig.store.primary_host`
   (`store_domains.is_primary`) + path. Phase 6 (PHASE-6-CONTRACT P6-15): the API sets `store.redirect_host` (the primary) for

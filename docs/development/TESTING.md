@@ -32,6 +32,7 @@ shared-DB/shared-schema SaaS, so it has its own **required** CI gate.
 | **Phase 8.8c-A group** | Pest group `locations` (every PHASE-8-8C §9 part-A route: happy/validation/authz/isolation incl. cross-tenant and cross-store 404 for locations and a foreign `location_id` in adjust / PO / `filter[location_id]` → 404/422 (S179); location writes `settings.manage`, adjust with a location `inventory.adjust` (S180); `multi_warehouse` for a 2nd location + unarchive, downgrade keeps reads/adjust/archive (S181); backfill migration test on a seeded fixture: every inventory/movement/PO/receipt row has the default location, Σ on_hand per variant unchanged (S182); online isolation: storefront/cart/checkout read only the online row (S183); online-location change matrix: cancel/ship/return after make-default hit the stored row (S184); reader parity matrix (every §5.3 total reader = Σ, every online reader = online row) + the static test failing on a 1:1 `join('inventories'` outside the allow-list (S185); weighted average over total on hand, past snapshots unchanged (S186); archive rules (`location_in_use`), `location_name_taken`, `location_locked`; external inventory shape; `stock.low` per location; RLS items also `rls`, security items also `security`, the checkout-vs-online-location oversell race in `race` (Postgres)) | `apps/api/tests/Feature/Inventory/Locations*`, `apps/api/tests/**` tagged `locations` | yes: `api` (sqlite, must be non-empty), `api-postgres` (must be non-empty), `api-rls` (RLS on); the two `LocationRaceTest` races (`test_parallel_checkouts_sell_only_the_online_locations_stock`, `test_parallel_location_writes_keep_the_cap_and_one_default`) run one per process in the `api-perf` and `api-rls` race lists; the `api-perf` step "phase 8.8c-A race list complete" discovers `locations` ∩ `race` from the test files and fails when it is empty or a discovered test is missing from either list. The two backfill tests skip under RLS by design |
 | **Phase 8.8c-B group** | Pest group `stocktransfer` (every PHASE-8-8C §9 part-B route: happy/validation/authz/isolation incl. cross-tenant and cross-store 404 for transfers, transfer lines, counts and count lines, RLS on the four tables (S187); transfer state machine draft → in_transit → received / cancelled, `invalid_state_transition`, send checks (from ≠ to, active locations, tracked variants, ≤ source available under lock → 422 `insufficient_stock`), received ≤ sent, short written off and never re-entering stock, cancel in transit returns the sent units exactly once (S188); retried send / receive / finish with the same `Idempotency-Key` → one ledger row per line (S189); count vectors: expected stored at count time, delta = counted − expected (sale and receipt after counting a line kept), uncounted keep vs `zero_uncounted`, one open count per location (S190); values null without `costs.view` (S191); `multi_warehouse` on transfer create/update/send, receive/cancel of an in-transit transfer after a downgrade, counts on every plan (S192); scan code ≤ 64, `%`/`_` literal, lookup only within the count (S193); every P88C-18 action audited with the actor, impersonation read-only (S194); RLS items also `rls`, security items also `security`, the send-vs-checkout and one-open-count races in `race` (Postgres)) | `apps/api/tests/Feature/Inventory/Transfers*`, `…/Counts*`, `apps/api/tests/**` tagged `stocktransfer` | yes: `api` (sqlite, must be non-empty), `api-postgres` (must be non-empty), `api-rls` (RLS on, must be non-empty); the four `StockTransferRaceTest` races (`test_parallel_sends_and_checkouts_never_take_the_source_below_committed`, `test_parallel_sends_of_one_transfer_move_stock_once`, `test_parallel_receive_and_cancel_settle_an_in_transit_transfer_once`, `test_parallel_count_starts_open_one_count_per_location`) run one per process in the `api-perf` and `api-rls` race lists; the `api-perf` step "phase 8.8c-B race list complete" discovers `stocktransfer` ∩ `race` from the test files and fails when it is empty or a discovered test is missing from either list |
 | **Amendment A1 group** | Pest group `admin-settings` (PHASE-8-1-AMENDMENT-ADMIN-2FA §2: environment default — `local` off / `testing` on / `ADMIN_TWO_FACTOR_REQUIRED` override; stored value wins; `POST /admin/auth/login` `step: "signed_in"` with session + audit `method: "password"` while off, `totp`/`enroll` unchanged while on; `GET`/`PATCH /admin/settings/security` authz (support, read_only → 403, merchant → 401/403), wrong password 422 `invalid_password`, audit `admin.settings_updated` + `meta.risk: "high"` when turned off outside local, cache bust; security items also `security`) | `apps/api/tests/Feature/Admin/**` | yes: `api` (sqlite, must be non-empty), `api-postgres` (must be non-empty), `api-rls` (RLS on, must be non-empty) |
+| **Load (Phase 9c)** | k6 (pinned in `docker-compose.yml`) + `node --test` for the target guard and histogram maths + a read-only SQL correctness check | `tests/load` | `k6 inspect` only (INFRA `ci.yml`); runs are manual in the `loadtest` profile, AC 4 on staging (§2e) |
 | E2E smoke + flows | Playwright | `tests/e2e` | manual (`e2e.yml`) until stable |
 
 Rough ratio target: many unit tests, a solid layer of API feature tests (every endpoint has at least
@@ -206,6 +207,7 @@ E2E_VISUAL=1 pnpm exec playwright test phase4.visual   # Figma visual-pass scree
 | `phase9b-backups` | PHASE-9B §5–§7, §10, §14.1 QA, AC 3, 4 (`backups:fake`, everything else held operational): degraded → sidebar "1 degraded" → Backups card (last in Platform services) → page: reasons, six tiles, read-only notice, policy, runs (25 + Load more, kind/status filters), drills (Result last); drill drawer failed/passed, `?drill=` from a row, opened directly and after a reload, unknown and malformed ids; down → red card and page, **one incident per rule** (P9A-24: `down` breaks two rules, so two incidents), later evaluations open none and add no timeline entry; base backup, WAL and drill broken alone → exactly one incident each; healthy + runbook button; no drills; never (no-backups state, rules "No data"); no report for 3 h → stale banner; loading; error + Try again; no console errors; screenshots in `test-results/phase9b/` at 1440 and 1024 px with no page overflow (passed and unknown-id drawers at 1440 px only) |
 | `phase9b-access` | P9B-13, S368–S370: super admin, billing, support and read-only read the overview, runs, drills and drill detail and see only Read the runbook / Load more (drawer: Close); POST/PUT/PATCH/DELETE under `/admin/backups` → 404/405; anonymous, merchant and impersonation sessions → 401/403 through the merchant and the admin origin; no endpoint, key, passphrase, token or URL (except `runbook_url`) in any response; signed out → sign in |
 | `phase9b-endpoints` | §4, P9B-8, P9B-15, S364, S366, S367 (rows use `qa9b…` ids and are removed): 401 without / with a wrong token on all three endpoints, before validation; POST only; run and drill 201, then a 200 replay with the stored row; 22 × 422 by field; `error` / `notes` / check `detail` redacted and cut; older or equal status snapshot → 202 and ignored; drill forced to failed by a failed check, a total over 1 h or a missing mandatory check (A5); 422 for a run over 7 days and numeric strings; redaction regressions for P9B-QA-E1 (URL password without a user name or with a `/`) and P9B-QA-E2 (bearer value after a "token:" label). Empty token → 404 needs another server env (Pest) |
+| `phase9c-cache` | PHASE-9C §4, §7, AC 3, S383, against the `loadtest` stack (two `next start` storefronts on :3020/:3021 sharing `redis-cache`, API :8020, shops from `load:seed`): `load-01` and `load-02` on the same URL (`/`, `/search?q=a`), twice each through each storefront, each show their own shop name and never the other's; an active `load-01` product renamed through Eloquent (real observer → `RevalidateStorefront` job → queue → `/api/revalidate`) shows on **both** storefronts within 30 s after both were warmed on the old name, stays on 4 more reloads of each, never shows on `load-02`; name restored and seen restored on both. **Skips the whole file with the reason when the stack, the shops or `docker compose exec api-load` are missing; a skip is not run, never a pass.** `E2E_REQUIRE_LOAD_STACK=1` turns a missing stack into a failure |
 
 How they run:
 - **Against the running stack** (API :8010 with a queue worker, storefront `http://demo.localhost:3010`, merchant :5183,
@@ -504,6 +506,16 @@ How they run:
   docker compose it must be the compose-level key, the e2e workflow sets it), `E2E_PROD_STOREFRONT_PORT` (optional: a
   `next build && next start` storefront on that port; `phase5.storefront-buy` then asserts the exact production
   `Cache-Control: private, no-store` on cart, checkout, thank-you and track — `next dev` rewrites it to `no-store`).
+- **Two-storefront cache (Phase 9c, `phase9c-cache`)** runs against the `loadtest` compose profile, not the dev stack:
+  start it and seed it first (`infrastructure/loadtest/load-stack.sh up` then `… seed`, see `docs/deployment/LOAD-TEST.md`).
+  The spec reads `LOAD_SF_A_URL` (default `http://localhost:3020`), `LOAD_SF_B_URL` (`:3021`), `LOAD_API_URL`
+  (`http://localhost:8020`), `LOAD_STOREFRONT_API_KEY` (the load stack's key) and `LOAD_COMPOSE_PROJECT` (the compose
+  project of the load stack, default `storeplix-load`; or `LOAD_API_CONTAINER` to use plain `docker exec`); the publish
+  test renames one product with `php artisan tinker` in `api-load` and restores it in `finally`, and **skips** (with the
+  reason) when no `docker` CLI can reach that container. The host-separation test needs only the two storefronts.
+  ```bash
+  cd tests/e2e && LOAD_STOREFRONT_API_KEY=<load key> E2E_REQUIRE_LOAD_STACK=1 pnpm exec playwright test phase9c-cache
+  ```
 - **Phase 5 commerce flows never touch the demo store's orders.** `setupShop()` (`support/commerce.ts`) registers a
   throwaway tenant with a category, a variable and a simple product (cost set), three zones (thana, whole district,
   fallback), a contact phone and publishes it; `browserHost()` adds `{slug}.localhost` for Chromium. API-level
@@ -592,6 +604,37 @@ DB_ADMIN_USERNAME=storeplix_admin DB_ADMIN_PASSWORD=storeplix_admin TENANCY_RLS=
 
 `api-postgres` and `api-perf` also run `01-roles.sql` (the policy migration grants to the roles) but keep connecting
 as the superuser: `api-postgres` proves app-level isolation with RLS bypassed.
+
+## 2e. Load tests (Phase 9c, roadmap 9.3, PHASE-9C §5)
+
+k6 scripts in `tests/load/` (plain JS, no npm dependency; full guide in `tests/load/README.md`): `smoke.js` (20 s, low
+rate), `storefront.js` (200 page views/s for 10 min after a 2-min ramp, 20 shops), `checkout.js` (50 COD checkouts/min
+for 10 min), `mixed.js` (both: the acceptance run). They run only in the `loadtest` compose profile or against the one
+staging host in `LOAD_ALLOWED_HOST`; `storeplix.com` is always refused, rate limits stay at production values, and the
+full load is **never** run in CI (CI runs `k6 inspect`). AC 4 closes only on production-like staging (P9C-11).
+
+```bash
+# Unit tests (target guard, histogram maths, synthetic identities) and k6 inspect, no stack needed:
+docker run --rm --network none --read-only -v "$PWD/tests/load":/load:ro -w /load \
+  node:24.22.3-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 node --test 'test/*.test.mjs'
+for s in smoke storefront checkout mixed; do docker run --rm --network none -v "$PWD/tests/load":/s:ro -w /s \
+  grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276 inspect $s.js >/dev/null || echo "FAIL $s"; done
+# A run (stack up + load:seed first; LOAD_SCALE < 1 for a laptop baseline):
+infrastructure/loadtest/load-stack.sh run smoke.js
+infrastructure/loadtest/load-stack.sh run mixed.js
+# Then the read-only correctness check with the three numbers from the summary (tests/load/README.md §6):
+#   tests/load/correctness/check.sh RUN_ID EXPECTED_ORDERS EXPECTED_UNITS   (PGHOST/PGDATABASE=*_load/PGUSER=storeplix_admin)
+```
+
+- **Thresholds that fail a run:** `http_req_failed` = 0 (429 and 3xx count), checks 100 %, `dropped_iterations` = 0,
+  API p95 within 500 ms **from the API's own histogram** (before/after scrape of `/api/v1/internal/metrics`, shopper
+  routes only), no non-2xx at the API, and for checkout zero errors and ≥ 99 % of the target orders. Storefront latency
+  is reported separately and is never the API figure. Limits of the method: `tests/load/README.md` §4.
+- **Checkout** drives pages and route handlers through the storefronts and the four Server Actions' API calls directly
+  (same headers and bodies); what that leaves untested is listed in `tests/load/README.md` §3. The load shops must not
+  ask new numbers for a phone code (`otp_enabled = false`, set by `load:seed` through the store setting); a shop that
+  does fails every checkout, by design.
+- **Results** go to the git-ignored `tests/load/results/` (no token, phone, cookie, URL or body).
 
 ## 3. The `tenancy` test group (required)
 

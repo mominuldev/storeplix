@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Tenancy\Console;
 
+use App\Domain\Tenancy\Database\AuditPartitions;
 use App\Domain\Tenancy\Database\RlsPolicies;
 use App\Domain\Tenancy\Database\RlsTables;
 use Illuminate\Console\Command;
@@ -45,6 +46,10 @@ class EnableRowLevelSecurity extends Command
             // audit_logs stays append-only for the app role (SECURITY.md T18), whichever way RLS was switched off.
             if (RlsPolicies::roleExists($db, RlsPolicies::APP_ROLE)) {
                 $db->statement('REVOKE UPDATE, DELETE ON audit_logs FROM '.RlsPolicies::APP_ROLE);
+            }
+            // PHASE-9C P9C-5: every audit_logs partition forced, no policy, no direct privilege.
+            if (AuditPartitions::isPartitioned($db)) {
+                AuditPartitions::secureAll($db);
             }
         });
 

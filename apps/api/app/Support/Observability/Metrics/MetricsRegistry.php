@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Support\Observability\Metrics;
 
+use App\Domain\Tenancy\Support\ReplicaDb;
 use App\Support\Observability\Keys;
 use App\Support\Observability\Store\ObservabilityStore;
 use Carbon\CarbonImmutable;
@@ -27,6 +28,9 @@ final class MetricsRegistry
     public const PROVIDER_CALLS = 'provider_calls_total';
 
     public const PROVIDER_DURATION = 'provider_call_duration_seconds';
+
+    /** PHASE-9C §2.3: reads sent to the primary although a replica is configured, by reason (ReplicaDb::REASONS). */
+    public const REPLICA_FALLBACKS = 'db_replica_fallbacks_total';
 
     public const OUTCOMES = ['ok', 'error', 'timeout'];
 
@@ -81,6 +85,13 @@ final class MetricsRegistry
     public function recordFailedJob(string $queue): void
     {
         $this->write([[Keys::metric(self::FAILED_JOBS), self::labels(['queue' => self::label($queue)]), 1]]);
+    }
+
+    /** PHASE-9C §2.3: one replica read that went to the primary; reason from a fixed list (anything else = `other`). */
+    public function recordReplicaFallback(string $reason): void
+    {
+        $reason = in_array($reason, ReplicaDb::REASONS, true) ? $reason : 'other';
+        $this->write([[Keys::metric(self::REPLICA_FALLBACKS), self::labels(['reason' => $reason]), 1]]);
     }
 
     /** @param array<string, string> $labels */

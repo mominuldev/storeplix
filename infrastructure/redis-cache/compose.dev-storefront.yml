@@ -1,0 +1,16 @@
+# Store Plix — optional override: point the DEV storefront (`next dev`) at the `redis-cache` service
+# (PHASE-9C-CONTRACT §4, docs/deployment/STOREFRONT-CACHE.md §5). The default stack never uses it.
+#
+#   docker compose -f docker-compose.yml -f infrastructure/redis-cache/compose.dev-storefront.yml \
+#     --profile storefront-cache up -d redis-cache storefront
+#
+# Going back: run the same `up -d storefront` without this file (the variable disappears, Next's default cache returns).
+# `next dev` caches differently from `next start`; prove cache behaviour on the loadtest storefronts (LOAD-TEST.md).
+services:
+  storefront:
+    environment:
+      STOREFRONT_CACHE_REDIS_URL: redis://storefront:${REDIS_CACHE_PASSWORD:-dev-storefront-cache-change-me}@redis-cache:6379/0
+      STOREFRONT_CACHE_MAX_TTL: ${STOREFRONT_CACHE_MAX_TTL:-86400}
+    depends_on:
+      redis-cache:
+        condition: service_healthy

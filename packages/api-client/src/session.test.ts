@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSessionStore } from './session';
 
 class MemoryStorage implements Storage {
@@ -65,5 +65,19 @@ describe('createSessionStore (4.7b: cookie session, no token)', () => {
     session.clear();
     expect(session.isSignedIn()).toBe(false);
     expect(session.peekNotice()).toBeNull();
+  });
+});
+
+describe('createSessionStore default clock', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reads Date.now at call time, so a store created before fake timers follows the faked clock', () => {
+    const session = createSessionStore({ prefix: 'clock', sessionStorage: new MemoryStorage(), prefsStorage: new MemoryStorage() });
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-28T04:00:00Z') });
+    session.start({ expires_at: '2026-11-28T16:00:00Z' });
+    expect(session.msUntilExpiry()).toBe(12 * 3600 * 1000);
+    expect(session.isExpired()).toBe(false);
   });
 });

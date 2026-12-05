@@ -31,7 +31,7 @@ class MetricsTest extends TestCase
 
     private const TOKEN = 'metrics-token-0123456789abcdef0123456789';
 
-    private const ALLOWED_LABELS = ['route', 'method', 'status_class', 'le', 'queue', 'provider', 'outcome', 'component', 'kind', 'status', 'rule', 'version', 'release'];
+    private const ALLOWED_LABELS = ['route', 'method', 'status_class', 'le', 'queue', 'provider', 'outcome', 'component', 'kind', 'status', 'rule', 'version', 'release', 'reason']; // + PHASE-9C §2.3 replica fallback reason (fixed list)
 
     private function scrape(?string $token = self::TOKEN): TestResponse
     {

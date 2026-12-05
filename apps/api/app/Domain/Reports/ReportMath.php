@@ -40,7 +40,7 @@ final class ReportMath
      */
     public static function orders(string $tenantId, string $storeId): Builder
     {
-        return DB::table('orders')
+        return ReportDb::table('orders')
             ->where('orders.tenant_id', $tenantId)
             ->where('orders.store_id', $storeId)
             ->where('orders.status', '<>', Order::PENDING_PAYMENT)

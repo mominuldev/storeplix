@@ -8,7 +8,6 @@ use App\Domain\Orders\Models\Order;
 use App\Domain\Orders\Models\Shipment;
 use App\Domain\Stores\Models\Store;
 use Carbon\CarbonImmutable;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Profit & loss (PHASE-7-CONTRACT §6.4): delivered orders (status `delivered`) by `delivered_at`.
@@ -152,7 +151,7 @@ final class ProfitReport
     private function expenses(Store $store, string $from, string $to): array
     {
         $out = [];
-        $rows = DB::table('expenses')->where('tenant_id', $store->tenant_id)->where('store_id', $store->id)
+        $rows = ReportDb::table('expenses')->where('tenant_id', $store->tenant_id)->where('store_id', $store->id)
             ->whereBetween('spent_on', [$from, $to])
             ->groupBy('spent_on', 'category')
             ->selectRaw('spent_on, category, SUM(amount) AS amount, COUNT(*) AS n')
@@ -176,7 +175,7 @@ final class ProfitReport
     {
         $t = $store->tenant_id;
         $s = $store->id;
-        $base = fn () => DB::table('orders')->where('orders.tenant_id', $t)->where('orders.store_id', $s)
+        $base = fn () => ReportDb::table('orders')->where('orders.tenant_id', $t)->where('orders.store_id', $s)
             ->where('orders.status', Order::DELIVERED)
             ->where('orders.delivered_at', '>=', $start)->where('orders.delivered_at', '<', $end);
 
@@ -191,7 +190,7 @@ final class ProfitReport
         }
 
         $ids = $base()->select('orders.id');
-        $returned = DB::table('return_items')
+        $returned = ReportDb::table('return_items')
             ->join('return_requests', fn ($j) => $j->on('return_requests.id', '=', 'return_items.return_request_id')
                 ->on('return_requests.tenant_id', '=', 'return_items.tenant_id'))
             ->where('return_items.tenant_id', $t)->where('return_items.store_id', $s)
@@ -201,7 +200,7 @@ final class ProfitReport
             ->whereIn('return_requests.order_id', $ids)
             ->pluck('qty', 'order_item_id');
 
-        $items = DB::table('order_items')->where('tenant_id', $t)->where('store_id', $s)->whereIn('order_id', $ids)
+        $items = ReportDb::table('order_items')->where('tenant_id', $t)->where('store_id', $s)->whereIn('order_id', $ids)
             ->get(['id', 'order_id', 'quantity', 'unit_cost_amount']);
         foreach ($items as $item) {
             if ($item->unit_cost_amount === null) {
@@ -213,7 +212,7 @@ final class ProfitReport
             $rows[(string) $item->order_id]['product_cost'] += (int) $item->unit_cost_amount * $kept;
         }
 
-        $shipments = DB::table('shipments')->where('tenant_id', $t)->where('store_id', $s)->whereIn('order_id', $ids)
+        $shipments = ReportDb::table('shipments')->where('tenant_id', $t)->where('store_id', $s)->whereIn('order_id', $ids)
             ->whereIn('status', [Shipment::DELIVERED, Shipment::PARTIALLY_DELIVERED])
             ->get(['order_id', 'provider', 'delivery_fee_amount', 'cod_charge_amount']);
         foreach ($shipments as $sh) {

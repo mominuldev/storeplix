@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@redis/client": "6.3.1",
     "@sentry/nextjs": "11.20.0",
     "@storeplix/themes": "workspace:*",
     "@storeplix/types": "workspace:*",
