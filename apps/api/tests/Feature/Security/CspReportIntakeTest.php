@@ -12,7 +12,6 @@ use App\Support\Observability\Metrics\MetricsRegistry;
 use App\Support\Observability\Store\ObservabilityStore;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
@@ -71,11 +70,11 @@ class CspReportIntakeTest extends TestCase
 
         $this->assertSame(['merchant|enforce|script-src-elem|https://evil.example.com|/orders/:orderId' => '1'], $this->counts());
         $this->assertSame(1, app(CspCounter::class)->flush(1));
-        $row = (array) DB::table('csp_violation_counts')->first();
+        $row = (array) $this->platformTable('csp_violation_counts')->first();
         $this->assertSame(['merchant', 'enforce', 'script-src-elem', 'https://evil.example.com', '/orders/:orderId', 1],
             [$row['app'], $row['disposition'], $row['directive'], $row['blocked'], $row['page'], (int) $row['count']]);
 
-        $everything = json_encode([$this->counts(), DB::table('csp_violation_counts')->get()]);
+        $everything = json_encode([$this->counts(), $this->platformTable('csp_violation_counts')->get()]);
         foreach (['tok-secret-123', '01HX9Z8Y7W6V5T4S3R2Q1P0N9M', 'shopper@example.com', '01712345678', '987654', 'secret-ua', 'ref.example.com', 'app.storeplix.test', '127.0.0.1'] as $leak) {
             $this->assertStringNotContainsString($leak, (string) $everything, $leak);
         }
@@ -182,7 +181,7 @@ class CspReportIntakeTest extends TestCase
             'storefront|enforce|img-src|https://images.example.org|/products/[slug]' => '1',
         ], $counts);
         app(CspCounter::class)->flush(1);
-        $dump = (string) json_encode([$counts, DB::table('csp_violation_counts')->get()]);
+        $dump = (string) json_encode([$counts, $this->platformTable('csp_violation_counts')->get()]);
         foreach (['shop.example.com', 'csp-shop', $tenant->id, $store->id, '198.51.100.20', 'tok-secret-123'] as $leak) {
             $this->assertStringNotContainsString($leak, $dump, $leak);
         }
@@ -222,28 +221,28 @@ class CspReportIntakeTest extends TestCase
 
         $this->artisan('security:flush-csp-reports')->assertSuccessful();
         $this->artisan('security:flush-csp-reports')->assertSuccessful();
-        $this->assertSame(1, DB::table('csp_violation_counts')->count());
-        $this->assertSame(2, (int) DB::table('csp_violation_counts')->value('count'));
+        $this->assertSame(1, $this->platformTable('csp_violation_counts')->count());
+        $this->assertSame(2, (int) $this->platformTable('csp_violation_counts')->value('count'));
 
         $this->report('/api/v1/csp-reports?app=merchant', $this->legacy())->assertNoContent();
         $this->artisan('security:flush-csp-reports', ['--hours' => 1])->assertSuccessful();
-        $this->assertSame(3, (int) DB::table('csp_violation_counts')->value('count'));
+        $this->assertSame(3, (int) $this->platformTable('csp_violation_counts')->value('count'));
         $this->artisan('security:flush-csp-reports', ['--hours' => 0])->assertExitCode(2);
 
         // an hour later the previous hour is still flushed (default 3 hours)
         CarbonImmutable::setTestNow($now->addHour());
         $this->report('/api/v1/csp-reports?app=merchant', $this->legacy())->assertNoContent();
         $this->artisan('security:flush-csp-reports')->assertSuccessful();
-        $this->assertSame(2, DB::table('csp_violation_counts')->count());
+        $this->assertSame(2, $this->platformTable('csp_violation_counts')->count());
 
         // prune: rows older than 30 days go
-        DB::table('csp_violation_counts')->insert(['id' => '01JOLD0000000000000000000A', 'hour_start' => $now->subDays(31), 'app' => 'admin', 'disposition' => 'enforce',
+        $this->platformTable('csp_violation_counts')->insert(['id' => '01JOLD0000000000000000000A', 'hour_start' => $now->subDays(31), 'app' => 'admin', 'disposition' => 'enforce',
             'directive' => 'img-src', 'blocked' => 'data', 'page' => '/', 'count' => 1, 'updated_at' => $now->subDays(31)]);
-        DB::table('csp_violation_counts')->insert(['id' => '01JNEW0000000000000000000A', 'hour_start' => $now->subDays(29), 'app' => 'admin', 'disposition' => 'enforce',
+        $this->platformTable('csp_violation_counts')->insert(['id' => '01JNEW0000000000000000000A', 'hour_start' => $now->subDays(29), 'app' => 'admin', 'disposition' => 'enforce',
             'directive' => 'img-src', 'blocked' => 'data', 'page' => '/', 'count' => 1, 'updated_at' => $now->subDays(29)]);
         $this->artisan('security:prune-csp-reports')->assertSuccessful();
-        $this->assertSame(0, DB::table('csp_violation_counts')->where('id', '01JOLD0000000000000000000A')->count());
-        $this->assertSame(1, DB::table('csp_violation_counts')->where('id', '01JNEW0000000000000000000A')->count());
+        $this->assertSame(0, $this->platformTable('csp_violation_counts')->where('id', '01JOLD0000000000000000000A')->count());
+        $this->assertSame(1, $this->platformTable('csp_violation_counts')->where('id', '01JNEW0000000000000000000A')->count());
         CarbonImmutable::setTestNow();
     }
 

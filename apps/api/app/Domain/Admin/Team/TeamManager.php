@@ -12,6 +12,7 @@ use App\Domain\Admin\Team\Mail\PlatformInvitationMail;
 use App\Domain\Admin\Team\Models\PlatformInvitation;
 use App\Domain\Identity\Models\User;
 use App\Domain\Shared\Http\ApiException;
+use App\Domain\Tenancy\Support\AuditDiff;
 use App\Domain\Tenancy\Support\AuditLogger;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
@@ -80,7 +81,8 @@ final class TeamManager
         });
 
         if ($from !== $role->value) {
-            $this->log('admin.staff_role_changed', $actor, $staff, ['from' => $from, 'to' => $role->value, 'reason' => $reason]);
+            $this->log('admin.staff_role_changed', $actor, $staff, AuditDiff::attach(['from' => $from, 'to' => $role->value, 'reason' => $reason],
+                ['platform_role' => $from], ['platform_role' => $role->value], 'user'));
         }
 
         return $staff;

@@ -133,3 +133,13 @@ Schedule::command('audit:ensure-partitions --months=3')->dailyAt('02:50')->timez
 // hours, totals set, idempotent); rows older than 30 days pruned daily.
 Schedule::command('security:flush-csp-reports')->everyFiveMinutes()->withoutOverlapping()->onOneServer();
 Schedule::command('security:prune-csp-reports')->dailyAt('04:15')->timezone('UTC')->withoutOverlapping()->onOneServer();
+
+// Phase 9d-B (PHASE-9D §4.3 – §4.5, P9D-16, P9D-19, P9D-20, P9D-24): audit chain sealing (every minute), checkpoints +
+// anchor (daily 00:15 UTC), verification (incremental nightly 03:00 Dhaka except Friday, full Friday 03:00 Dhaka), the
+// verification timeout reaper, and the dependency-audit pull (hourly). All on one server.
+Schedule::command('audit:seal')->everyMinute()->withoutOverlapping(5)->onOneServer();
+Schedule::command('audit:anchor')->dailyAt('00:15')->timezone('UTC')->withoutOverlapping()->onOneServer();
+Schedule::command('audit:verify-chain --scope=incremental')->days([0, 1, 2, 3, 4, 6])->at('03:00')->timezone('Asia/Dhaka')->withoutOverlapping(240)->onOneServer()->runInBackground();
+Schedule::command('audit:verify-chain --scope=full')->fridays()->at('03:00')->timezone('Asia/Dhaka')->withoutOverlapping(720)->onOneServer()->runInBackground();
+Schedule::command('audit:reap-verifications')->everyFiveMinutes()->withoutOverlapping()->onOneServer();
+Schedule::command('security:pull-dependency-audit')->hourly()->withoutOverlapping()->onOneServer();

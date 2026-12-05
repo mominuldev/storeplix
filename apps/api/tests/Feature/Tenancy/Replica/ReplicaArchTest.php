@@ -39,6 +39,8 @@ class ReplicaArchTest extends TestCase
         'app/Domain/Reports/Http/ReportController.php' => 'tenantRead', // merchant reports (sales, profit, delivery)
         'app/Domain/Admin/Audit/Http/AdminAuditLogController.php' => 'platformRead', // admin audit log list
         'app/Domain/Admin/Analytics/AnalyticsData.php' => 'platformRead', // admin analytics reads
+        // PHASE-9D P9D-20 (amends PHASE-9C §2.2): the audit chain verifier streams sealed rows from the admin replica.
+        'app/Domain/Security/AuditChain/AuditChainVerifier.php' => 'platformRead',
     ];
 
     public function test_the_replica_is_reached_only_from_the_allowlisted_call_sites(): void
@@ -64,7 +66,7 @@ class ReplicaArchTest extends TestCase
             $this->assertStringNotContainsString("->{$other}(", $code, $path);
             $this->assertDoesNotMatchRegularExpression('/[\'"]pgsql_(admin_)?replica[\'"]/', $code, "{$path}: only through ReplicaDb");
             if ($kind === 'platformRead') {
-                $this->assertMatchesRegularExpression('#^app/Domain/Admin/#', $path, 'cross-tenant replica reads only where PlatformDb is allowed');
+                $this->assertMatchesRegularExpression('#^app/Domain/(Admin/|Security/AuditChain/AuditChainVerifier\.php$)#', $path, 'cross-tenant replica reads only where PlatformDb is allowed');
             }
         }
     }

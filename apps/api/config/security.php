@@ -48,6 +48,22 @@ return [
         'custom_domain' => 'max-age=7776000',
     ],
 
+    'dependency_audit' => [
+        // PHASE-9D §3 / P9D-24 (S406): pulled from the scheduled GitHub workflow artifact; empty token or repository = no pull.
+        'token' => (string) env('GITHUB_AUDIT_TOKEN', ''),
+        'repository' => (string) env('GITHUB_AUDIT_REPOSITORY', ''),
+        'api_base' => 'https://api.github.com', // fixed host, never from input
+        'workflow' => 'security-scheduled.yml',
+        'branch' => 'main',
+        'artifact' => 'dependency-audit',
+        'file' => 'dependency-audit.json',
+        // The artifact zip is served by a redirect; only these hosts (exact or `*.` suffix) are followed, without the token.
+        'redirect_hosts' => ['*.actions.githubusercontent.com', '*.blob.core.windows.net'],
+        'max_bytes' => 5242880,
+        'stale_hours' => 36,
+        'timeout_seconds' => 20,
+    ],
+
     'pentest' => [
         // PHASE-9D §6 (P9D-11, S398): pentest:seed / pentest:clean, refused in production whatever the flag.
         'enabled' => (bool) env('PENTEST_TOOLS_ENABLED', false),

@@ -201,6 +201,16 @@ return [
             'threshold' => (int) $num('OBSERVABILITY_ALERT_DRILL_MAX_AGE_DAYS', 35), // days
             'condition' => 'No passed restore drill for 35 days',
         ],
+        // Phase 9d-B (PHASE-9D P9D-23): tamper evidence is a sev1 (component postgres); stale sealing sev2 (scheduler).
+        'audit_chain_broken' => [
+            'name' => 'Audit chain', 'severity' => 'sev1',
+            'condition' => 'Last finished audit chain verification failed',
+        ],
+        'audit_seal_stale' => [
+            'name' => 'Audit sealing', 'severity' => 'sev2',
+            'threshold' => (int) $num('OBSERVABILITY_ALERT_AUDIT_SEAL_STALE_SECONDS', 900), // seconds
+            'condition' => 'Oldest unsealed audit row older than 15 min',
+        ],
     ],
 
     // P9A-32: `health:fake --hold` flag file (refused in production by the boot check); null = storage/framework.

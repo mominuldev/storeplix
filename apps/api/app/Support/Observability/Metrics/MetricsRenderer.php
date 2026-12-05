@@ -9,6 +9,8 @@ use App\Domain\Observability\Alerts\AlertRules;
 use App\Domain\Observability\Health\ComponentCatalog;
 use App\Domain\Observability\Health\HealthState;
 use App\Domain\Observability\ObservabilityDb;
+use App\Domain\Security\AuditChain\AuditChainStatus;
+use App\Domain\Security\AuditChain\AuditVerifications;
 use App\Domain\Tenancy\Database\AuditPartitions;
 use App\Domain\Tenancy\Support\ReplicaDb;
 use App\Support\Observability\Keys;
@@ -136,6 +138,31 @@ final class MetricsRenderer
         $this->backupGauges($out);
         $this->replicaMetrics($out);
         $this->auditPartitionGauges($out);
+        $this->auditChainGauges($out);
+    }
+
+    /**
+     * PHASE-9D §4.5 / P9D-23 (S405): `audit_chain_last_verify_ok` (0/1 from the newest finished — passed or failed —
+     * verification; absent until one exists; an `error` run never sets 0), its timestamp, unsealed rows (capped) and the
+     * oldest unsealed row's age (0 when none). Facts cached 60 s.
+     *
+     * @param  list<string>  $out
+     */
+    private function auditChainGauges(array &$out): void
+    {
+        try {
+            $last = AuditVerifications::lastFinished();
+            $facts = AuditChainStatus::facts();
+        } catch (Throwable) {
+            return;
+        }
+        $this->family($out, 'audit_chain_last_verify_ok', 'gauge', '1 when the newest finished audit chain verification passed, 0 when it failed.',
+            $last !== null ? [[[], $last->status === 'passed' ? 1.0 : 0.0]] : []);
+        $finished = $last?->getAttribute('finished_at');
+        $this->family($out, 'audit_chain_last_verify_timestamp_seconds', 'gauge', 'Unix time the newest finished audit chain verification ended.',
+            $finished instanceof \DateTimeInterface ? [[[], (float) $finished->getTimestamp()]] : []);
+        $this->family($out, 'audit_unsealed_rows', 'gauge', 'Audit rows not yet sealed into a chain (counted up to '.(int) config('audit.chain.unsealed_cap', 10000).').', [[[], (float) $facts['unsealed']]]);
+        $this->family($out, 'audit_oldest_unsealed_seconds', 'gauge', 'Age of the oldest unsealed audit row (0 when none).', [[[], (float) ($facts['oldest_seconds'] ?? 0)]]);
     }
 
     /**

@@ -75,7 +75,10 @@ final class RlsTables
 
     /** PHASE-8-2 S84: tables the app role has no privilege on at all (only the admin connection reads/writes them). */
     public const APP_REVOKED = ['tenant_daily_metrics', 'platform_daily_metrics', 'platform_sms_broadcasts', 'platform_sms_broadcast_recipients',
-        'incidents', 'incident_updates', 'health_samples', 'csp_violation_counts']; // + PHASE-9A §11, PHASE-9D §2.5
+        'incidents', 'incident_updates', 'health_samples', 'csp_violation_counts', // + PHASE-9A §11, PHASE-9D §2.5
+        // PHASE-9D §4.1 / §3 (9d-B, S402)
+        'audit_chain_settings', 'audit_chain_heads', 'audit_chain_checkpoints', 'audit_chain_anchors', 'audit_chain_verifications',
+        'dependency_audit_runs', 'dependency_advisories', 'security_findings', 'security_finding_events'];
 
     /**
      * PHASE-8-9B §3.1: platform tables whose `tenant_id` names the SUBJECT (the merchant a platform row is about), not an
@@ -85,7 +88,9 @@ final class RlsTables
      *
      * @var list<string>
      */
-    public const PLATFORM_SUBJECT = ['platform_sms_broadcast_recipients', 'help_article_feedback'];
+    public const PLATFORM_SUBJECT = ['platform_sms_broadcast_recipients', 'help_article_feedback',
+        // PHASE-9D §4.1: the tenant a `tenant`-scope chain verification checked (platform-only table, no app-role grant).
+        'audit_chain_verifications'];
 
     /** @var list<string> platform tables: no tenant_id, no RLS */
     public const PLATFORM = [
@@ -110,5 +115,8 @@ final class RlsTables
         'backup_runs', 'restore_drills', 'backup_status_reports',
         // Phase 9d-A CSP report groups (PHASE-9D §2.5; 2026_12_20_000100: no app-role grant, scheduler writes them)
         'csp_violation_counts',
+        // Phase 9d-B audit chain + security register (PHASE-9D §4.1, §3; 2026_12_20_000200 / 000300: no app-role grant)
+        'audit_chain_settings', 'audit_chain_heads', 'audit_chain_checkpoints', 'audit_chain_anchors', 'audit_chain_verifications',
+        'dependency_audit_runs', 'dependency_advisories', 'security_findings', 'security_finding_events',
     ];
 }

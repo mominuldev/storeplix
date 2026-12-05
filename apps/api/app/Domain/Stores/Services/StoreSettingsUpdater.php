@@ -7,6 +7,7 @@ use App\Domain\Shared\Http\ApiException;
 use App\Domain\Shared\Support\Phone;
 use App\Domain\Stores\Models\Store;
 use App\Domain\Stores\Models\StoreSetting;
+use App\Domain\Tenancy\Support\AuditDiff;
 use App\Domain\Tenancy\Support\AuditLogger;
 use App\Domain\Themes\StoreThemeService;
 use Illuminate\Support\Facades\DB;
@@ -52,6 +53,9 @@ class StoreSettingsUpdater
     public function update(Store $store, StoreSetting $settings, array $input): array
     {
         $changed = [];
+        // PHASE-9D §4.6: before/after per changed key for meta.diff (AuditDiff keeps allowlisted non-contact values only).
+        $before = [];
+        $after = [];
 
         foreach (self::MAP as $key => [$target, $column]) {
             [$section, $field] = explode('.', $key);
@@ -72,6 +76,8 @@ class StoreSettingsUpdater
 
             $model = $target === 'store' ? $store : $settings;
             if ($model->getAttribute($column) != $value) {
+                $before[$key] = $model->getAttribute($column);
+                $after[$key] = $value;
                 $model->setAttribute($column, $value);
                 $changed[] = $key;
             }
@@ -81,6 +87,7 @@ class StoreSettingsUpdater
             $social = $settings->social_links ?? [];
             foreach ($input['social'] as $network => $url) {
                 if (($social[$network] ?? null) !== $url) {
+                    [$before["social.{$network}"], $after["social.{$network}"]] = [$social[$network] ?? null, $url];
                     $social[$network] = $url;
                     $changed[] = "social.{$network}";
                 }
@@ -92,6 +99,7 @@ class StoreSettingsUpdater
             $address = $settings->business_address ?? [];
             foreach (['street', 'division', 'district', 'area', 'postcode'] as $field) {
                 if (array_key_exists($field, $input['address']) && ($address[$field] ?? null) !== $input['address'][$field]) {
+                    [$before["address.{$field}"], $after["address.{$field}"]] = [$address[$field] ?? null, $input['address'][$field]];
                     $address[$field] = $input['address'][$field];
                     $changed[] = "address.{$field}";
                 }
@@ -107,11 +115,13 @@ class StoreSettingsUpdater
         ] as $key => $column) {
             [$section, $field] = explode('.', $key);
             if (isset($input[$section]) && is_array($input[$section]) && array_key_exists($field, $input[$section]) && $settings->getAttribute($column) !== $input[$section][$field]) {
+                [$before[$key], $after[$key]] = [$settings->getAttribute($column), $input[$section][$field]];
                 $settings->setAttribute($column, $input[$section][$field]);
                 $changed[] = $key;
             }
         }
         if (array_key_exists('order_prefix', $input) && $settings->order_prefix !== $input['order_prefix']) {
+            [$before['order_prefix'], $after['order_prefix']] = [$settings->order_prefix, $input['order_prefix']];
             $settings->order_prefix = $input['order_prefix'];
             $changed[] = 'order_prefix';
         }
@@ -119,6 +129,7 @@ class StoreSettingsUpdater
             $toggles = (array) ($settings->customer_sms ?? []) + StoreCommerce::SMS_DEFAULTS;
             foreach ($input['notifications']['customer_sms'] as $event => $on) {
                 if (($toggles[$event] ?? null) !== $on) {
+                    [$before["notifications.customer_sms.{$event}"], $after["notifications.customer_sms.{$event}"]] = [$toggles[$event] ?? null, $on];
                     $toggles[$event] = $on;
                     $changed[] = "notifications.customer_sms.{$event}";
                 }
@@ -158,7 +169,7 @@ class StoreSettingsUpdater
         }
 
         // Redacted: changed key names only, never contact values.
-        $this->audit->log('store.settings_updated', $settings, ['changes' => $changed]);
+        $this->audit->log('store.settings_updated', $settings, AuditDiff::attach(['changes' => $changed], $before, $after, 'store_settings'));
 
         return $changed;
     }

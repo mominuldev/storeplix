@@ -44,6 +44,9 @@ class RlsBypassArchTest extends TestCase
         // PHASE-9D §2.5: csp_violation_counts is a platform table with no app-role grant; flush / prune (scheduler only)
         // write it on the platform connection. The request path (intake) only touches Redis.
         '#^app/Domain/Security/Csp/CspCounter\.php$#',
+        // PHASE-9D §4 / §3 (9d-B): the audit chain tables, dependency audit and findings register are platform tables with
+        // no app-role grant; the sealer / anchor / verifier read audit_logs across tenants (integrity check). SecurityDb only.
+        '#^app/Domain/Security/SecurityDb\.php$#',
     ];
 
     public function test_without_tenancy_and_the_admin_connection_are_used_only_in_allowlisted_places(): void

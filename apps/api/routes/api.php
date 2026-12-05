@@ -541,4 +541,5 @@ Route::prefix('v1')->group(function (): void {
     require __DIR__.'/admin-help.php'; // Phase 8.9c help content
     require __DIR__.'/admin-support.php'; // Phase 8.9c support queue
     require __DIR__.'/admin-observability.php'; // Phase 9a integration health + incidents
+    require __DIR__.'/admin-security.php'; // Phase 9d-B security page, audit chain, audit-log export
 });

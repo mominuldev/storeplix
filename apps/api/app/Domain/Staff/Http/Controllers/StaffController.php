@@ -11,6 +11,7 @@ use App\Domain\Staff\Roles\RoleService;
 use App\Domain\Tenancy\Authorization\SystemRole;
 use App\Domain\Tenancy\Models\Tenant;
 use App\Domain\Tenancy\Models\TenantUser;
+use App\Domain\Tenancy\Support\AuditDiff;
 use App\Domain\Tenancy\Support\AuditLogger;
 use App\Domain\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
@@ -92,7 +93,8 @@ class StaffController
                 $locked->update(['role_id' => $lockedTarget->id]);
                 $this->audit->log('staff.role_changed', $locked, $current !== null
                     ? RoleService::roleChangeMeta($current, $lockedTarget)
-                    : ['changes' => ['role' => ['from' => null, 'to' => $lockedTarget->name]], 'role_id' => ['from' => $fromId, 'to' => $lockedTarget->id]]);
+                    : AuditDiff::attach(['changes' => ['role' => ['from' => null, 'to' => $lockedTarget->name]], 'role_id' => ['from' => $fromId, 'to' => $lockedTarget->id]],
+                        ['role' => null, 'role_id' => $fromId], ['role' => $lockedTarget->name, 'role_id' => $lockedTarget->id], 'staff_member'));
             }
 
             return $locked;

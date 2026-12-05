@@ -44,6 +44,7 @@ use App\Domain\Tenancy\Models\Tenant;
 use App\Domain\Tenancy\Models\TenantUser;
 use App\Domain\Tenancy\TenantContext;
 use App\Domain\Themes\Models\StoreTheme;
+use App\Support\Observability\RequestId;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -51,7 +52,8 @@ use Illuminate\Support\Str;
 
 /**
  * Writes the append-only audit trail. Callers pass ONLY redacted meta
- * (changed key names, role from/to) — never passwords, tokens or contact values.
+ * (changed key names, role from/to) — never passwords, tokens or contact values. Before/after values only through
+ * AuditDiff (`meta.diff`, PHASE-9D P9D-21). Rows are inserted unsealed; `audit:seal` chains them (P9D-16).
  */
 class AuditLogger
 {
@@ -145,6 +147,8 @@ class AuditLogger
             'ip' => $system ? null : $this->request?->ip(),
             'user_agent' => $system ? null : (Str::limit((string) $this->request?->userAgent(), 252, '...') ?: null),
             'meta' => $meta ?: null,
+            // PHASE-9D P9D-27: the 9a request id (Laravel Context follows queued jobs: a job logs its dispatching request's id).
+            'request_id' => RequestId::current(),
         ]);
     }
 

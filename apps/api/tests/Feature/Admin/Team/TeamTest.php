@@ -215,7 +215,8 @@ class TeamTest extends TestCase
         $this->admin('PATCH', "/api/v1/admin/team/members/{$target->id}", ['role' => 'billing', 'reason' => 'Moves to finance'])
             ->assertOk()->assertJsonPath('data.role', 'billing')->assertJsonPath('data.kind', 'user');
         $audit = $this->platformQuery(AuditLog::class)->where('action', 'admin.staff_role_changed')->sole();
-        $this->assertSame(['from' => 'support', 'to' => 'billing', 'reason' => 'Moves to finance', 'platform_role' => 'super_admin'], $audit->meta);
+        $this->assertSame(['from' => 'support', 'to' => 'billing', 'reason' => 'Moves to finance',
+            'diff' => ['platform_role' => ['before' => 'support', 'after' => 'billing']], 'platform_role' => 'super_admin'], $audit->meta);
         $this->assertSame($target->id, $audit->subject_id);
 
         // Self: demote, disable, reset 2FA → 409 staff_self_action.

@@ -117,7 +117,9 @@ class PaymentGatewaysTest extends TestCase
         $this->assertSame(32, strlen($account->route_key));
         $this->assertArrayNotHasKey('credentials', $account->toArray());
         $audit = $this->inTenant($tenant, fn () => $this->platformQuery(AuditLog::class)->where('action', 'integration.connected')->firstOrFail());
-        $this->assertSame(['kind' => 'payment_gateway', 'provider' => 'bkash', 'mode' => 'sandbox', 'replaced' => false], $audit->meta);
+        // PHASE-9D §4.6: meta.diff records the mode with values and the credentials only as changed.
+        $this->assertSame(['kind' => 'payment_gateway', 'provider' => 'bkash', 'mode' => 'sandbox', 'replaced' => false,
+            'diff' => ['credentials' => ['redacted' => true], 'mode' => ['before' => null, 'after' => 'sandbox']]], $audit->meta);
         foreach (self::BKASH as $secret) {
             $this->assertStringNotContainsString($secret, json_encode($audit->toArray()));
         }

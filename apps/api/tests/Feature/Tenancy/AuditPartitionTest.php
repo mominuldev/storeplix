@@ -87,14 +87,22 @@ class AuditPartitionTest extends TestCase
             ['meta', 'json', false, null],
             ['created_at', 'timestamp(0) without time zone', true, 'CURRENT_TIMESTAMP'],
             ['user_agent', 'character varying(255)', false, null],
-        ], $columns, 'exactly the pre-9c columns, types, defaults and nullability');
+            // PHASE-9D §4.1 (9d-B): request_id + the hash-chain columns, nullable, no default (metadata-only add).
+            ['request_id', 'character varying(64)', false, null],
+            ['chain_key', 'character varying(26)', false, null],
+            ['chain_seq', 'bigint', false, null],
+            ['prev_hash', 'character(64)', false, null],
+            ['row_hash', 'character(64)', false, null],
+            ['hash_version', 'smallint', false, null],
+            ['sealed_at', 'timestamp(0) with time zone', false, null],
+        ], $columns, 'exactly the pre-9c columns (+ the 9d-B chain columns), types, defaults and nullability');
 
         $indexes = collect($db->select("select i.relname, pg_get_indexdef(i.oid) as def from pg_index x join pg_class i on i.oid = x.indexrelid
             where x.indrelid = 'audit_logs'::regclass order by 1"))->pluck('def', 'relname')->all();
         $this->assertSame([
-            'audit_logs_action_created_at_index', 'audit_logs_actor_id_created_at_index', 'audit_logs_pkey',
+            'audit_logs_action_created_at_index', 'audit_logs_actor_id_created_at_index', 'audit_logs_chain_order_index', 'audit_logs_pkey',
             'audit_logs_subject_type_subject_id_index', 'audit_logs_tenant_id_action_created_at_index',
-            'audit_logs_tenant_id_actor_id_created_at_index', 'audit_logs_tenant_id_created_at_index',
+            'audit_logs_tenant_id_actor_id_created_at_index', 'audit_logs_tenant_id_created_at_index', 'audit_logs_unsealed_index',
         ], array_keys($indexes));
         $this->assertStringContainsString('(id, created_at)', $indexes['audit_logs_pkey']);
         $this->assertStringContainsString('(tenant_id, created_at)', $indexes['audit_logs_tenant_id_created_at_index']);
@@ -104,9 +112,10 @@ class AuditPartitionTest extends TestCase
         $this->assertStringContainsString("'automation'", $constraints['audit_logs_actor_type_check']->def);
         $this->assertSame('PRIMARY KEY (id, created_at)', $constraints['audit_logs_pkey']->def);
 
-        // Every partition has the same 7 indexes (attached, not duplicated) and one inherited FK (validated, not a copy).
+        // Every partition has the same 9 indexes (7 + the 9d-B sealer / chain-order; attached, not duplicated) and one
+        // inherited FK (validated, not a copy).
         foreach (AuditPartitions::partitions($db) as $partition) {
-            $this->assertSame(7, (int) $db->selectOne('select count(*) as n from pg_index where indrelid = ?::regclass', [$partition])->n, $partition);
+            $this->assertSame(9, (int) $db->selectOne('select count(*) as n from pg_index where indrelid = ?::regclass', [$partition])->n, $partition);
             $fks = $db->select("select convalidated, conparentid <> 0 as inherited from pg_constraint where conrelid = ?::regclass and contype = 'f'", [$partition]);
             $this->assertCount(1, $fks, $partition);
             $this->assertTrue((bool) $fks[0]->convalidated && (bool) $fks[0]->inherited, $partition);
@@ -304,6 +313,19 @@ class AuditPartitionTest extends TestCase
             }
         };
 
+        // PHASE-9D: the 9d-B chain migration sits on top (guard trigger, chain columns): roll it back first, re-apply after.
+        $chain = require database_path('migrations/2026_12_20_000200_add_hash_chain_to_audit_logs.php');
+        $runChain = function (string $method) use ($db, $chain): void {
+            $default = DB::getDefaultConnection();
+            DB::setDefaultConnection((string) $db->getName());
+            try {
+                $db->transaction(fn () => $chain->{$method}());
+            } finally {
+                DB::setDefaultConnection($default);
+            }
+        };
+        $runChain('down');
+
         $newer = $this->insertAt(self::monthStart(1)->addDays(2)); // in a monthly partition: copied back by down()
         $run('down');
         try {
@@ -320,6 +342,7 @@ class AuditPartitionTest extends TestCase
             $relfilenode = (int) $db->selectOne("select relfilenode from pg_class where oid = 'audit_logs'::regclass")->relfilenode;
         } finally {
             $run('up');
+            $runChain('up');
         }
 
         $this->assertTrue(AuditPartitions::isPartitioned($db));

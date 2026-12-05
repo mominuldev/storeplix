@@ -11,6 +11,7 @@ use App\Domain\Identity\Models\User;
 use App\Domain\Shared\Http\ApiException;
 use App\Domain\Tenancy\Authorization\Permission;
 use App\Domain\Tenancy\Authorization\PermissionSet;
+use App\Domain\Tenancy\Support\AuditDiff;
 use App\Domain\Tenancy\Support\AuditLogger;
 use App\Domain\Tenancy\TenantContext;
 use Illuminate\Support\Facades\DB;
@@ -112,7 +113,8 @@ class ApiKeyService
         }
         $key->name = $name;
         $key->save();
-        $this->audit->log('api_key.renamed', $key, ['from' => $from, 'to' => $name]);
+        // PHASE-9D §4.6 (scopes are fixed at creation: rename is the only key edit).
+        $this->audit->log('api_key.renamed', $key, AuditDiff::attach(['from' => $from, 'to' => $name], ['name' => $from], ['name' => $name], 'api_key'));
 
         return $key;
     }

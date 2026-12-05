@@ -9,6 +9,7 @@ use App\Domain\Domains\Mail\DomainStatusMail;
 use App\Domain\Stores\Models\Store;
 use App\Domain\Stores\Models\StoreDomain;
 use App\Domain\Stores\Services\StoreProvisioner;
+use App\Domain\Tenancy\Support\AuditDiff;
 use App\Domain\Tenancy\Support\AuditLogger;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
@@ -113,9 +114,9 @@ final class DomainStateMachine
             'hostname' => $domain->hostname, 'from' => $from, 'to' => $to, 'failure_code' => $attributes['failure_code'] ?? null,
         ], actor: $actor, tenantId: $domain->tenant_id, system: $actor === null);
         if ($fallback !== null) {
-            $this->audit->log('domain.primary_changed', $domain, [
+            $this->audit->log('domain.primary_changed', $domain, AuditDiff::attach([
                 'from' => $domain->hostname, 'to' => $fallback, 'reason' => $to,
-            ], tenantId: $domain->tenant_id, system: true);
+            ], ['primary' => $domain->hostname], ['primary' => $fallback], 'store_domain'), tenantId: $domain->tenant_id, system: true);
             $this->notifier->mail($domain->tenant_id, $domain->store_id, DomainStatusMail::PRIMARY_FALLBACK, $domain->hostname, fallbackHost: $fallback);
         }
 

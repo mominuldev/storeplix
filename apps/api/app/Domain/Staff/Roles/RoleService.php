@@ -15,6 +15,7 @@ use App\Domain\Tenancy\Authorization\PermissionSet;
 use App\Domain\Tenancy\Authorization\SystemRole;
 use App\Domain\Tenancy\Models\Tenant;
 use App\Domain\Tenancy\Models\TenantUser;
+use App\Domain\Tenancy\Support\AuditDiff;
 use App\Domain\Tenancy\Support\AuditLogger;
 use App\Domain\Tenancy\TenantContext;
 use Illuminate\Database\QueryException;
@@ -233,7 +234,8 @@ class RoleService
                     $locked->name = $name;
                 }
                 if (array_key_exists('description', $input) && ($description = self::cleanDescription($input['description'])) !== $locked->description) {
-                    $changes['description'] = ['from' => $locked->description, 'to' => $description];
+                    // PHASE-9D S403: free text (could hold a phone / e-mail) — recorded as changed, never with its text.
+                    $changes['description'] = ['changed' => true];
                     $locked->description = $description;
                 }
                 if ($permissions !== null) {
@@ -256,7 +258,7 @@ class RoleService
         });
 
         if ($changes !== []) {
-            $this->audit->log('role.updated', $role, ['changes' => $changes]);
+            $this->audit->log('role.updated', $role, self::roleUpdateMeta($changes));
         }
 
         return $role;
@@ -321,10 +323,40 @@ class RoleService
     /** §6.4 `staff.role_changed` meta: role names from/to plus role ids. @return array<string, mixed> */
     public static function roleChangeMeta(Role $from, Role $to): array
     {
-        return [
+        return AuditDiff::attach([
             'changes' => ['role' => ['from' => $from->name, 'to' => $to->name]],
             'role_id' => ['from' => $from->id, 'to' => $to->id],
-        ];
+        ], ['role' => $from->name, 'role_id' => $from->id], ['role' => $to->name, 'role_id' => $to->id], 'staff_member');
+    }
+
+    /**
+     * PHASE-9D §4.6: `role.updated` keeps its legacy `changes` and gains `meta.diff` (name, `permissions.<key>` booleans).
+     *
+     * @param  array<string, mixed>  $changes
+     * @return array<string, mixed>
+     */
+    private static function roleUpdateMeta(array $changes): array
+    {
+        $before = [];
+        $after = [];
+        if (isset($changes['name'])) {
+            $before['name'] = $changes['name']['from'];
+            $after['name'] = $changes['name']['to'];
+        }
+        if (isset($changes['description'])) {
+            $before['description'] = 'before'; // placeholders: the diff records `description` as {redacted: true}
+            $after['description'] = 'after';
+        }
+        foreach ((array) ($changes['permissions']['added'] ?? []) as $key) {
+            $before['permissions.'.$key] = false;
+            $after['permissions.'.$key] = true;
+        }
+        foreach ((array) ($changes['permissions']['removed'] ?? []) as $key) {
+            $before['permissions.'.$key] = true;
+            $after['permissions.'.$key] = false;
+        }
+
+        return AuditDiff::attach(['changes' => $changes], $before, $after, 'role');
     }
 
     private function writePermissions(Role $role, PermissionSet $permissions): void

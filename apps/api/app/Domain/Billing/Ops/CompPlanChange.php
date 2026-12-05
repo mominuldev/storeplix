@@ -13,6 +13,7 @@ use App\Domain\Billing\Models\Subscription;
 use App\Domain\Billing\SubscriptionStateMachine;
 use App\Domain\Billing\Support\BillingLock;
 use App\Domain\Shared\Http\ApiException;
+use App\Domain\Tenancy\Support\AuditDiff;
 use App\Domain\Tenancy\TenantContext;
 use Illuminate\Support\Facades\DB;
 
@@ -47,6 +48,8 @@ final class CompPlanChange
                 throw new ApiException(409, 'invalid_state_transition', 'No current subscription.');
             }
             $from = $sub->plan->code;
+            $beforeDiff = ['plan' => $from, 'interval' => $sub->billing_interval, 'status' => $sub->status,
+                'current_period_end' => $sub->current_period_end?->toIso8601ZuluString()];
             $now = now();
             [$start, $end] = [$now->copy(), BillingQuoteService::addInterval($now, $interval)];
             if ($staffChange) {
@@ -68,8 +71,10 @@ final class CompPlanChange
                 'current_period_end' => $end, 'scheduled_plan_id' => null,
                 'scheduled_interval' => null, 'past_due_at' => null, 'grace_ends_at' => null, 'plan_changed_at' => $now,
             ]);
-            $actor->audit('subscription.plan_changed', $sub, ['from' => $from, 'to' => $plan->code, 'interval' => $interval,
-                'kind' => $staffChange ? 'comp' : 'ops', 'reason' => $actor->reason]);
+            $actor->audit('subscription.plan_changed', $sub, AuditDiff::attach(['from' => $from, 'to' => $plan->code, 'interval' => $interval,
+                'kind' => $staffChange ? 'comp' : 'ops', 'reason' => $actor->reason], $beforeDiff,
+                ['plan' => $plan->code, 'interval' => $interval, 'status' => Subscription::ACTIVE, 'current_period_end' => $end?->toIso8601ZuluString()],
+                'subscription'));
             $this->enforcer->planChanged($this->context->tenant(), $sub->refresh()->load('plan'));
 
             return $sub;

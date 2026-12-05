@@ -8,13 +8,16 @@ use App\Domain\Backups\BackupHealth;
 use App\Domain\Observability\Health\ComponentCatalog;
 use App\Domain\Observability\Health\HealthState;
 use App\Domain\Observability\Health\Windows;
+use App\Domain\Security\AuditChain\AuditChainStatus;
+use App\Domain\Security\AuditChain\AuditSealer;
+use App\Domain\Security\AuditChain\AuditVerifications;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Http;
 use Throwable;
 
 /**
  * PHASE-9A §6.1 (P9A-23): the seven rules computed from the API's own data, plus PHASE-9B §6.1's three backup rules
- * (component `backups`). Each returns `ok`, `firing` (with the
+ * (component `backups`) and PHASE-9D P9D-23's two audit chain rules. Each returns `ok`, `firing` (with the
  * firing components and a measured-value sentence) or `no_data` (input unavailable — e.g. `db_cpu` without
  * OBSERVABILITY_PROMETHEUS_URL). Thresholds from config('observability.alerts').
  */
@@ -24,7 +27,12 @@ class AlertRules
         'api_5xx_rate', 'api_p95_latency', 'queue_wait', 'db_cpu', 'redis_memory', 'scheduler_heartbeat', 'provider_down',
         // Phase 9b (PHASE-9B §6.1): ALERT_RULE_KEYS order
         'backup_stale', 'wal_archive_stale', 'restore_drill_overdue',
+        // Phase 9d-B (PHASE-9D P9D-23)
+        'audit_chain_broken', 'audit_seal_stale',
     ];
+
+    /** Phase 9d-B: SECURITY_ALERT_RULE_KEYS. */
+    public const AUDIT_CHAIN_KEYS = ['audit_chain_broken', 'audit_seal_stale'];
 
     /** Phase 9b: BACKUP_ALERT_RULE_KEYS (component `backups`). */
     public const BACKUP_KEYS = ['backup_stale', 'wal_archive_stale', 'restore_drill_overdue'];
@@ -224,6 +232,38 @@ class AlertRules
         }
 
         return self::result(BackupHealth::drillOverdue($passed, $now, $days) ? ['backups' => 'Last passed restore drill '.BackupHealth::drillAgeDays($passed, $now).' days ago (threshold '.$days.' days)'] : []);
+    }
+
+    /** PHASE-9D P9D-23: the newest finished verification (passed / failed; error runs don't count) failed. */
+    private function auditChainBroken(CarbonImmutable $now): array
+    {
+        if (! AuditSealer::enabled()) {
+            return ['state' => 'no_data', 'components' => []];
+        }
+        $last = AuditVerifications::lastFinished();
+        if ($last === null) {
+            return ['state' => 'no_data', 'components' => []];
+        }
+        if ($last->status !== 'failed') {
+            return self::result([]);
+        }
+        $breaks = (array) $last->breaks;
+        $reason = is_array($breaks[0] ?? null) ? (string) ($breaks[0]['reason'] ?? '') : '';
+
+        return self::result(['postgres' => 'Audit chain verification VER-'.$last->number.' failed: '.count($breaks).' break(s)'.($reason !== '' ? ' ('.$reason.')' : '')]);
+    }
+
+    /** PHASE-9D P9D-23: the oldest unsealed audit row (after the cutover) is older than the threshold. */
+    private function auditSealStale(CarbonImmutable $now): array
+    {
+        if (! AuditSealer::enabled()) {
+            return ['state' => 'no_data', 'components' => []];
+        }
+        $threshold = (int) (self::config('audit_seal_stale')['threshold'] ?? 900);
+        $age = AuditChainStatus::facts()['oldest_seconds'];
+
+        return self::result($age !== null && $age > $threshold
+            ? ['scheduler' => 'Oldest unsealed audit row '.self::minutes($age).' old (threshold '.self::minutes($threshold).')'] : []);
     }
 
     private static function num(float $v): string

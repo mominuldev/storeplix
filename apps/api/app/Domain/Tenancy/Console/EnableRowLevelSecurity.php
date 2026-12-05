@@ -47,6 +47,10 @@ class EnableRowLevelSecurity extends Command
             if (RlsPolicies::roleExists($db, RlsPolicies::APP_ROLE)) {
                 $db->statement('REVOKE UPDATE, DELETE ON audit_logs FROM '.RlsPolicies::APP_ROLE);
             }
+            // PHASE-9D P9D-18: the admin role (BYPASSRLS) cannot rewrite or remove audit rows either.
+            if (RlsPolicies::roleExists($db, RlsPolicies::ADMIN_ROLE)) {
+                $db->statement('REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs FROM '.RlsPolicies::ADMIN_ROLE);
+            }
             // PHASE-9C P9C-5: every audit_logs partition forced, no policy, no direct privilege.
             if (AuditPartitions::isPartitioned($db)) {
                 AuditPartitions::secureAll($db);
