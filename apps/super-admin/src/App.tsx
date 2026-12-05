@@ -41,6 +41,8 @@ const IncidentsPage = lazy(() => import('./health/IncidentsPage').then((m) => ({
 const IncidentDetailPage = lazy(() => import('./health/IncidentDetailPage').then((m) => ({ default: m.IncidentDetailPage })));
 // PHASE-9B §10: read-only backups page (lazy chunk under src/health/backups/**).
 const BackupsPage = lazy(() => import('./health/backups/BackupsPage').then((m) => ({ default: m.BackupsPage })));
+// PHASE-9D §7: Security hardening page (lazy chunk under src/security/**).
+const SecurityPage = lazy(() => import('./security/SecurityPage').then((m) => ({ default: m.SecurityPage })));
 
 /** Route gate: without the permission the page says so instead of rendering (the API answers 403 anyway). */
 function RequirePermission({ permission, title }: { permission: PlatformPermission; title: string }) {
@@ -91,6 +93,10 @@ export function AppRoutes() {
             <Route path="/integration-health/incidents" element={<IncidentsPage />} />
             <Route path="/integration-health/incidents/:id" element={<IncidentDetailPage />} />
             <Route path="/integration-health/backups" element={<BackupsPage />} />
+          </Route>
+          {/* PHASE-9D §7 / P9D-29: Security hardening (`view_system_health`; findings `manage_incidents`). */}
+          <Route element={<RequirePermission permission="view_system_health" title="Security hardening" />}>
+            <Route path="/security" element={<SecurityPage />} />
           </Route>
           <Route path="/impersonations" element={<ImpersonationsPage />} />
           <Route path="/team" element={<TeamPage />} />

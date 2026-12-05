@@ -379,7 +379,7 @@ const entry = (id: string, imp = false) => ({
 });
 
 describe('audit log (39:16118)', () => {
-  it('impersonations-only toggle maps to filter[impersonation]=1; rows expand with Copy JSON; no hash chain UI', async () => {
+  it('impersonations-only toggle maps to filter[impersonation]=1; rows expand with Copy JSON; Verify chain + Export CSV for super admins (PHASE-9D)', async () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
@@ -388,7 +388,8 @@ describe('audit log (39:16118)', () => {
     const api = mockApi([on('GET', '/admin/audit-logs', () => cursorList([entry('E1'), entry('E2', true)]))]);
     renderApp(<AppRoutes />, { route: '/audit-log' });
     expect(await screen.findByText('Changed plan')).toBeInTheDocument();
-    expect(screen.queryByText(/Verify chain|Export CSV|hash-chained/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Verify chain' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('switch', { name: 'Impersonations only' }));
     await waitFor(() => expect(api.find('GET', '/admin/audit-logs').at(-1)!.url.searchParams.get('filter[impersonation]')).toBe('1'));
     await userEvent.click(screen.getAllByRole('button', { name: 'Show details' })[0]!);

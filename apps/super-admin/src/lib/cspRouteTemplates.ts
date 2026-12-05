@@ -16,6 +16,8 @@ export const ADMIN_CSP_ROUTE_TEMPLATES: readonly string[] = [
   '/integration-health', '/integration-health/incidents', '/integration-health/incidents/:id', '/integration-health/backups',
   '/impersonations', '/team', '/audit-log',
   '/settings', '/settings/sms',
+  // PHASE-9D §7 (9d-B)
+  '/security',
 ];
 
 /** Fixed value for a path no template matches (including the router's `*` page). */

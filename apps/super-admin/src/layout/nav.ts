@@ -1,5 +1,5 @@
 import type { PlatformPermission } from '@storeplix/types';
-import { BarChart3, Building, Clock, CreditCard, Eye, Globe, LayoutDashboard, LifeBuoy, PanelLeft, Plug, Settings, Shield, Users, type LucideIcon } from 'lucide-react';
+import { BarChart3, Building, Clock, CreditCard, Eye, Globe, LayoutDashboard, LifeBuoy, PanelLeft, Plug, Settings, Shield, ShieldCheck, Users, type LucideIcon } from 'lucide-react';
 
 export interface NavEntry {
   label: string;
@@ -46,6 +46,9 @@ export const navGroups: { heading: string; items: NavEntry[] }[] = [
     items: [
       { label: 'Team & roles', to: '/team', icon: Users },
       { label: 'Audit log', to: '/audit-log', icon: Clock },
+      // PHASE-9D P9D-29: Security hardening for every staff role (`view_system_health`). The sidebar has no "Platform"
+      // group, so it sits with the other platform items here, next to Audit log and Platform settings.
+      { label: 'Security', to: '/security', icon: ShieldCheck, permission: 'view_system_health' },
       { label: 'Platform settings', to: '/settings', icon: Settings, permission: 'manage_settings' },
     ],
   },

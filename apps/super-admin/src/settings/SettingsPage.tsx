@@ -93,6 +93,14 @@ function SettingsNav() {
           )}
         </NavLink>
       ))}
+      {/* PHASE-9D P9D-29: Platform settings › Security links to the Security hardening page (its own route). */}
+      <Link
+        to="/security"
+        className="flex shrink-0 items-center gap-2.5 rounded-md px-3 py-[9px] text-body font-medium text-text-secondary outline-none hover:bg-surface-subtle focus-visible:shadow-focus"
+      >
+        <ShieldCheck aria-hidden className="size-[18px] shrink-0" />
+        <span className="flex-1 truncate">Security hardening</span>
+      </Link>
     </nav>
   );
 }
