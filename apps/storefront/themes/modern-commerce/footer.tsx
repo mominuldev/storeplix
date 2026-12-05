@@ -85,7 +85,7 @@ export function Footer({ store, settings, description, contact, social, menus, p
   const year = new Date().getFullYear();
 
   const links = (m: StorefrontNavMenu) => m.items.flatMap((i) => [i, ...i.children]);
-  const hasContact = contactItems(contact).length > 0 || socialItems(social).length > 0;
+  const hasContact = contactItems(contact).length > 0 || socialItems(social, contact).length > 0;
 
   return (
     <footer className="bg-inverse text-paper">
@@ -111,7 +111,7 @@ export function Footer({ store, settings, description, contact, social, menus, p
           <Accordion title="Contact">
             <div className="flex flex-col gap-4">
               <ContactList contact={contact} />
-              <SocialLinksRow social={social} />
+              <SocialLinksRow social={social} contact={contact} />
             </div>
           </Accordion>
         ) : null}
@@ -132,7 +132,7 @@ export function Footer({ store, settings, description, contact, social, menus, p
             <StoreLogo store={store} onDark />
             {tagline ? <p className="type-body-m hidden opacity-80 lg:block">{tagline}</p> : null}
             <ContactList contact={contact} />
-            <SocialLinksRow social={social} />
+            <SocialLinksRow social={social} contact={contact} />
           </div>
 
           <div className="flex flex-1 gap-8 lg:gap-12">

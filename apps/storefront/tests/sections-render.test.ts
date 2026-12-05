@@ -112,7 +112,7 @@ describe('chrome: header, drawer and footer', () => {
   it('footer: footer/help menus as columns (menu titles) and payment badges', () => {
     const html = renderToStaticMarkup(
       createElement(Footer, {
-        store, settings, description: null, contact, social: { facebook: null, instagram: null, youtube: null },
+        store, settings, description: null, contact, social: { facebook: null, instagram: null, youtube: null, tiktok: null },
         menus: [
           { title: 'Shop', items: [{ id: 'f1', label: 'Home', href: '/', children: [] }] },
           { title: 'Help', items: [{ id: 'h1', label: 'Contact', href: '/pages/contact', children: [] }] },
@@ -124,14 +124,14 @@ describe('chrome: header, drawer and footer', () => {
     expect(html).toContain('href="/pages/contact"');
     for (const p of ['Cash on delivery', 'bKash', 'Nagad', 'Visa', 'Mastercard']) expect(html).toContain(p);
     const off = renderToStaticMarkup(
-      createElement(Footer, { store, settings: { ...settings, footer: { ...settings.footer, showPaymentMethods: false } }, description: null, contact, social: { facebook: null, instagram: null, youtube: null }, menus: [] }),
+      createElement(Footer, { store, settings: { ...settings, footer: { ...settings.footer, showPaymentMethods: false } }, description: null, contact, social: { facebook: null, instagram: null, youtube: null, tiktok: null }, menus: [] }),
     );
     expect(off).not.toContain('Pay with');
   });
 
   it('footer: enabled checkout methods drive the badges; Nagad only when offered (PHASE-8-9D §9.6)', () => {
     const render = (paymentMethods: ('cod' | 'bkash' | 'nagad')[]) =>
-      renderToStaticMarkup(createElement(Footer, { store, settings, description: null, contact, social: { facebook: null, instagram: null, youtube: null }, menus: [], paymentMethods }));
+      renderToStaticMarkup(createElement(Footer, { store, settings, description: null, contact, social: { facebook: null, instagram: null, youtube: null, tiktok: null }, menus: [], paymentMethods }));
     expect(render(['cod', 'nagad'])).toContain('>Nagad</li>');
     expect(render(['cod', 'bkash'])).not.toContain('>Nagad</li>');
   });

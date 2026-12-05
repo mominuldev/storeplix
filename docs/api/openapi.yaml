@@ -34424,6 +34424,7 @@ components:
       - facebook
       - instagram
       - youtube
+      - tiktok
       properties:
         facebook:
           type:
@@ -34438,6 +34439,12 @@ components:
           format: uri
           maxLength: 255
         youtube:
+          type:
+          - string
+          - 'null'
+          format: uri
+          maxLength: 255
+        tiktok:
           type:
           - string
           - 'null'
@@ -34768,6 +34775,13 @@ components:
               format: uri
               maxLength: 255
               description: https only; host allowlisted per network
+            tiktok:
+              type:
+              - string
+              - 'null'
+              format: uri
+              maxLength: 255
+              description: https only; host allowlisted per network (tiktok.com, www., m., vm., vt.)
         address:
           type: object
           required: []

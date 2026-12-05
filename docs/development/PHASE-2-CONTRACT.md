@@ -123,6 +123,7 @@ Exact validation for `PATCH /stores/{store}/settings` (the Laravel FormRequest; 
 | `social.facebook` | `nullable`, `url`, `starts_with:https://`, `max:255`; host ∈ `facebook.com`, `www.facebook.com`, `m.facebook.com`, `fb.com` |
 | `social.instagram` | Same; host ∈ `instagram.com`, `www.instagram.com` |
 | `social.youtube` | Same; host ∈ `youtube.com`, `www.youtube.com`, `m.youtube.com`, `youtu.be` |
+| `social.tiktok` | Same; host ∈ `tiktok.com`, `www.tiktok.com`, `m.tiktok.com`, `vm.tiktok.com`, `vt.tiktok.com` (added 2026-12-05, see Addendum B) |
 | `address.street` | `nullable`, `string`, `max:255` |
 | `address.division` | `nullable`, `in:` Barishal, Chattogram, Dhaka, Khulna, Mymensingh, Rajshahi, Rangpur, Sylhet (when `region.country=BD`; otherwise `string`, `max:80`) |
 | `address.district`, `address.area` | `nullable`, `string`, `max:80` |
@@ -380,7 +381,7 @@ export interface Media {
 export interface MediaRef { id: string; url: string; width: number; height: number; status: MediaStatus }
 
 // ---------- Store settings ----------
-export interface SocialLinks { facebook: string | null; instagram: string | null; youtube: string | null }
+export interface SocialLinks { facebook: string | null; instagram: string | null; youtube: string | null; tiktok: string | null }
 export interface StoreContact { phone: string | null; email: string | null; whatsapp: string | null; support_hours: string | null }
 export interface BusinessAddress {
   street: string | null; division: string | null; district: string | null; area: string | null;
@@ -538,3 +539,15 @@ Verify phone 02 `46:8705` / M2 `53:831`; SMS sign-in L2 `57:1050` (enable the ta
 2. Roles Owner / Manager / Staff in Phase 2; Order staff / Packer / permission matrix / SMS invites in Phase 8: **confirmed**.
 3. `business_categories` = multi-select of 6 fixed codes: **confirmed**.
 4. Rate-limit responses (429, incl. `otp_rate_limited`): `{error:{code, message, retry_after:<int seconds>}}` at the root of `error`, plus the `Retry-After` header.
+
+## Addendum B — TikTok and WhatsApp in the footer social row (PO 2026-12-05)
+
+- **TikTok** is a fourth social network: `social.tiktok` in `GET/PATCH /stores/{store}/settings` and
+  `GET /storefront/config`, validated like the others (row in §1.4). `social_links` is JSON, so no migration.
+- **WhatsApp has no social URL.** The storefront social row adds a WhatsApp icon (`wa.me/<digits>`) whenever
+  `contact.whatsapp` is valid, so the merchant enters the number once. `social.whatsapp` is rejected (`social`
+  only accepts `facebook,instagram,youtube,tiktok`).
+- Footer and Coming soon icon order: Facebook, Instagram, YouTube, TikTok, WhatsApp. JSON-LD `sameAs` includes
+  TikTok but not WhatsApp (it is a contact channel, not a profile).
+- Figma `73:22338` only draws Facebook, Instagram and YouTube. The TikTok icons follow the same sets (Phosphor
+  `TiktokLogo` on the storefront; a 1.6 px stroke glyph in the dashboard) until design adds them.

@@ -1,5 +1,5 @@
 import type { SocialLinks, StoreContact } from '@storeplix/types';
-import { socialHref, telHref } from './contact';
+import { SOCIAL_NETWORKS, socialHref, telHref } from './contact';
 import { sanitizeImageUrl } from './sanitize';
 
 /**
@@ -26,7 +26,7 @@ export function storeJsonLd(input: {
 }): object[] {
   const url = `${input.origin}/`;
   const logo = sanitizeImageUrl(input.logoUrl);
-  const sameAs = (['facebook', 'instagram', 'youtube'] as const).flatMap((n) => {
+  const sameAs = SOCIAL_NETWORKS.flatMap((n) => {
     const href = socialHref(n, input.social[n]);
     return href ? [href] : [];
   });

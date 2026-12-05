@@ -12,7 +12,7 @@ import { modernCommerce } from '@/themes/modern-commerce';
 import type { ModernCommerceSettings } from '@/themes/modern-commerce/schema';
 
 const NO_CONTACT = { phone: null, email: null, whatsapp: null, support_hours: null };
-const NO_SOCIAL = { facebook: null, instagram: null, youtube: null };
+const NO_SOCIAL = { facebook: null, instagram: null, youtube: null, tiktok: null };
 
 describe('contact link builders', () => {
   it('tel: keeps + and digits only', () => {
@@ -52,6 +52,10 @@ describe('contact link builders', () => {
       expect(socialHref('facebook', bad), bad).toBeNull();
     }
     expect(socialHref('instagram', 'https://facebook.com/demo')).toBeNull();
+    expect(socialHref('tiktok', 'https://www.tiktok.com/@demo')).toBe('https://www.tiktok.com/@demo');
+    expect(socialHref('tiktok', 'https://vm.tiktok.com/ZMabc123/')).toBe('https://vm.tiktok.com/ZMabc123/');
+    expect(socialHref('tiktok', 'https://tiktok.com.evil.example/@demo')).toBeNull();
+    expect(socialHref('tiktok', 'http://tiktok.com/@demo')).toBeNull();
   });
 
   it('builds only non-empty, valid items', () => {
@@ -59,9 +63,24 @@ describe('contact link builders', () => {
     expect(socialItems(NO_SOCIAL)).toEqual([]);
     const items = contactItems({ phone: '+8801712345678', email: 'bad email', whatsapp: null, support_hours: '10am–8pm' });
     expect(items.map((i) => i.key)).toEqual(['phone', 'hours']);
-    expect(socialItems({ facebook: 'javascript:alert(1)', instagram: 'https://instagram.com/shop', youtube: null }).map((i) => i.key)).toEqual([
+    expect(socialItems({ facebook: 'javascript:alert(1)', instagram: 'https://instagram.com/shop', youtube: null, tiktok: null }).map((i) => i.key)).toEqual([
       'instagram',
     ]);
+  });
+
+  it('adds TikTok and a WhatsApp icon from the contact number, in a fixed order', () => {
+    const items = socialItems(
+      { ...NO_SOCIAL, facebook: 'https://facebook.com/shop', tiktok: 'https://www.tiktok.com/@shop' },
+      { whatsapp: '+880 1712-345678' },
+    );
+    expect(items.map((i) => [i.key, i.href])).toEqual([
+      ['facebook', 'https://facebook.com/shop'],
+      ['tiktok', 'https://www.tiktok.com/@shop'],
+      ['whatsapp', 'https://wa.me/8801712345678'],
+    ]);
+    // An invalid number or an off-host TikTok link renders no icon.
+    expect(socialItems(NO_SOCIAL, { whatsapp: 'javascript:alert(1)' })).toEqual([]);
+    expect(socialItems({ ...NO_SOCIAL, tiktok: 'https://evil.example/@shop' }, { whatsapp: null })).toEqual([]);
   });
 });
 
@@ -77,9 +96,11 @@ describe('footer / coming soon rendering', () => {
       createElement(Footer, {
         store, settings, description: null, menus: [],
         contact: { phone: '+8801712345678', email: 'hi@demo.com', whatsapp: '+8801712345678', support_hours: '10am–8pm' },
-        social: { facebook: 'javascript:alert(1)', instagram: 'https://instagram.com/demo', youtube: 'data:text/html,x' },
+        social: { facebook: 'javascript:alert(1)', instagram: 'https://instagram.com/demo', youtube: 'data:text/html,x', tiktok: 'https://www.tiktok.com/@demo' },
       }),
     );
+    expect(html).toContain('href="https://www.tiktok.com/@demo" target="_blank" rel="noopener noreferrer" aria-label="TikTok"');
+    expect(html).toContain('aria-label="WhatsApp"');
     expect(html).toContain('href="tel:+8801712345678"');
     expect(html).toContain('href="https://wa.me/8801712345678"');
     expect(html).toContain('href="mailto:hi@demo.com"');

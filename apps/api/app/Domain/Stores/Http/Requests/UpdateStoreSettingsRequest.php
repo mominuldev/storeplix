@@ -20,7 +20,11 @@ class UpdateStoreSettingsRequest extends FormRequest
         'facebook' => ['facebook.com', 'www.facebook.com', 'm.facebook.com', 'fb.com'],
         'instagram' => ['instagram.com', 'www.instagram.com'],
         'youtube' => ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'],
+        'tiktok' => ['tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'],
     ];
+
+    /** Display names for validation messages (ucfirst() would give "Tiktok", "Youtube"). */
+    private const SOCIAL_LABELS = ['facebook' => 'Facebook', 'instagram' => 'Instagram', 'youtube' => 'YouTube', 'tiktok' => 'TikTok'];
 
     public function authorize(): bool
     {
@@ -49,7 +53,7 @@ class UpdateStoreSettingsRequest extends FormRequest
         $trim('contact', 'support_hours');
         $trim('region', 'country', 'strtoupper');
         $trim('region', 'currency', 'strtoupper');
-        foreach (['facebook', 'instagram', 'youtube'] as $network) {
+        foreach (array_keys(self::SOCIAL_HOSTS) as $network) {
             $trim('social', $network);
         }
         foreach (['street', 'division', 'district', 'area', 'postcode'] as $key) {
@@ -109,10 +113,11 @@ class UpdateStoreSettingsRequest extends FormRequest
             'contact.email' => ['sometimes', 'nullable', 'string', 'email:rfc', 'max:254'],
             'contact.support_hours' => ['sometimes', 'nullable', 'string', 'max:80'],
 
-            'social' => ['sometimes', 'array:facebook,instagram,youtube'],
+            'social' => ['sometimes', 'array:'.implode(',', array_keys(self::SOCIAL_HOSTS))],
             'social.facebook' => $this->socialRule('facebook'),
             'social.instagram' => $this->socialRule('instagram'),
             'social.youtube' => $this->socialRule('youtube'),
+            'social.tiktok' => $this->socialRule('tiktok'),
 
             'address' => ['sometimes', 'array:street,division,district,area,postcode,use_for_returns'],
             'address.street' => ['sometimes', 'nullable', 'string', 'max:255'],
@@ -169,7 +174,7 @@ class UpdateStoreSettingsRequest extends FormRequest
             function (string $attribute, mixed $value, Closure $fail) use ($hosts, $network): void {
                 $host = is_string($value) ? strtolower((string) parse_url($value, PHP_URL_HOST)) : '';
                 if (! in_array($host, $hosts, true)) {
-                    $fail('Enter a '.ucfirst($network).' link ('.implode(', ', $hosts).').');
+                    $fail('Enter a '.self::SOCIAL_LABELS[$network].' link ('.implode(', ', $hosts).').');
                 }
             },
         ];
