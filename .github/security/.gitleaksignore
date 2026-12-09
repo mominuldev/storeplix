@@ -21,9 +21,12 @@
 22c20d3cf64f274f5e7780595b6c54a4af1d0007:apps/api/tests/Feature/Domains/DomainRoutingTest.php:generic-api-key:189
 22c20d3cf64f274f5e7780595b6c54a4af1d0007:apps/api/tests/Feature/Domains/DomainRoutingTest.php:generic-api-key:43
 22c20d3cf64f274f5e7780595b6c54a4af1d0007:apps/api/tests/Feature/Domains/DomainsRlsTest.php:generic-api-key:85
+2e8f327746b12172af2bc65dec2b764990102655:apps/api/tests/Feature/Security/AuditChainTest.php:generic-api-key:181
+2e8f327746b12172af2bc65dec2b764990102655:apps/api/tests/Feature/Security/AuditChainTest.php:generic-api-key:530
 3ec2a64f4196722298e7d8a70d724568ee07af92:tests/e2e/support/analytics.ts:generic-api-key:146
 3ec2a64f4196722298e7d8a70d724568ee07af92:tests/e2e/support/analytics.ts:generic-api-key:148
 4fd3c2f9200cf56c8bed8ec34d9c20fa969ca49d:tests/e2e/specs/phase9b-access.spec.ts:generic-api-key:16
+63e1ebe92155d35e86ebc40e94fa5cd58449ec60:apps/api/tests/Feature/Security/CspReportIntakeTest.php:generic-api-key:79
 6c0da7a5d9628eb7175f6f39f01e657dedd78ee9:tests/e2e/specs/phase2.auth-flows.spec.ts:generic-api-key:20
 6c7a15e126fe8db27c2170563b425d85445ef6af:apps/api/tests/Unit/Inbox/InboxAddressingTest.php:generic-api-key:44
 6c7a15e126fe8db27c2170563b425d85445ef6af:apps/api/tests/Unit/Inbox/InboxAddressingTest.php:generic-api-key:45
@@ -49,7 +52,6 @@ bff25d980ccf107b02d9ad5518313d2cc7509567:apps/api/tests/Fixtures/payments/nagad/
 c074ceeb21bcc6ade108a69a245fc2c59b43a739:apps/api/app/Domain/Observability/Alerts/AlertRules.php:generic-api-key:21
 c074ceeb21bcc6ade108a69a245fc2c59b43a739:apps/api/tests/Feature/Observability/RedactionTest.php:jwt:35
 c567411b1914ddea2df5d3cb5d53427c8ed2ec29:tests/e2e/specs/phase9a-access.spec.ts:generic-api-key:16
-cb8f6af81f5bf2d1ef3e54f4ce284390562d8441:infrastructure/backup/tests/lib-test.sh:aws-access-token:50
 cb8f6af81f5bf2d1ef3e54f4ce284390562d8441:infrastructure/backup/tests/lib-test.sh:aws-access-token:50
 cd3d654866bc67aed54e90028fca07f9efa7201d:tests/e2e/specs/phase8.admin-visual.spec.ts:generic-api-key:20
 d6e47e10bfad0a2ddd5f07da2fa97825a6fb7d74:apps/api/.env.example:generic-api-key:197
