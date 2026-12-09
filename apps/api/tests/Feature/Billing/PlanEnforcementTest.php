@@ -67,7 +67,7 @@ class PlanEnforcementTest extends TestCase
             $this->setLimit($plan, $key, (int) $limit);
         }
 
-        $response = $this->attempt($key, $tenant, $store, $h);
+        $response = $this->attemptGatedAction($key, $tenant, $store, $h);
         $response->assertStatus(402)->assertJsonPath('error.code', $limit !== null ? 'plan_limit_reached' : 'feature_not_in_plan')
             ->assertJsonPath('error.details.upgrade_plan', [$upgrade]);
         $limit !== null ? $response->assertJsonStructure(['error' => ['details' => [$key]]]) : $response->assertJsonPath('error.details.feature', [$key]);
@@ -77,7 +77,7 @@ class PlanEnforcementTest extends TestCase
         if ($limit !== null) {
             $this->setLimit($upgrade, $key, null); // unlimited → success too
         }
-        $ok = $this->attempt($key, $tenant, $store, $h);
+        $ok = $this->attemptGatedAction($key, $tenant, $store, $h);
         $this->assertNotSame(402, $ok->status(), "{$key} on {$upgrade}: ".$ok->getContent());
         $key === 'bulk_courier_booking' ? $ok->assertStatus(422) : $this->assertLessThan(300, $ok->status(), (string) $ok->getContent());
     }
@@ -115,7 +115,7 @@ class PlanEnforcementTest extends TestCase
         $this->api($h, 'GET', "/api/v1/stores/{$store->id}/reports/profit")->assertStatus(402);
     }
 
-    private function attempt(string $key, Tenant $tenant, Store $store, array $h): TestResponse
+    private function attemptGatedAction(string $key, Tenant $tenant, Store $store, array $h): TestResponse
     {
         $n = ++$this->n;
 

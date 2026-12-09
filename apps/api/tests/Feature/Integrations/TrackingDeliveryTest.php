@@ -53,7 +53,7 @@ class TrackingDeliveryTest extends TestCase
         return [$tenant, $store, $h, (string) $this->trackingRows($tenant)->first()->id];
     }
 
-    private function attempt(Tenant $tenant, string $id): void
+    private function runDeliveryAttempt(Tenant $tenant, string $id): void
     {
         $this->inTenant($tenant, fn () => app(TrackingDelivery::class)->attempt($id));
     }
@@ -69,11 +69,11 @@ class TrackingDeliveryTest extends TestCase
         Http::fake(['graph.facebook.com/*' => Http::response(['error' => ['message' => 'Service temporarily unavailable', 'code' => 2]], 503)]);
         $start = now();
 
-        $this->attempt($tenant, $id);
+        $this->runDeliveryAttempt($tenant, $id);
         $this->assertSame(['retrying', 1, 'provider_unavailable'], [$this->row($id)->status, (int) $this->row($id)->attempts, $this->row($id)->error_code]);
         $this->assertNotNull($this->row($id)->payload);
         // Not due yet: the job and the sweep are no-ops (no second HTTP call).
-        $this->attempt($tenant, $id);
+        $this->runDeliveryAttempt($tenant, $id);
         $this->artisan('tracking:dispatch-due')->assertSuccessful();
         Queue::assertPushed(DeliverTrackingEvent::class, 1); // only the original dispatch
         Http::assertSentCount(1);
@@ -86,7 +86,7 @@ class TrackingDeliveryTest extends TestCase
             // The faked queue never runs the job, so its unique lock (released by a real worker) would linger.
             Cache::lock('laravel_unique_job:'.DeliverTrackingEvent::class.':tracking-event:'.$id)->forceRelease();
             $this->artisan('tracking:dispatch-due')->assertSuccessful();
-            $this->attempt($tenant, $id);
+            $this->runDeliveryAttempt($tenant, $id);
         }
         $this->assertSame([60, 600, 3600, 21600], $delays);
         $final = $this->row($id);
@@ -105,14 +105,14 @@ class TrackingDeliveryTest extends TestCase
             ->push(['error' => ['code' => 17, 'message' => 'User request limit reached']], 400, ['Retry-After' => '120'])
             ->push(['error' => ['message' => 'slow down']], 429, ['Retry-After' => '99999'])
             ->push(['events_received' => 1], 200);
-        $this->attempt($tenant, $id);
+        $this->runDeliveryAttempt($tenant, $id);
         $this->assertSame(['retrying', 'rate_limited'], [$this->row($id)->status, $this->row($id)->error_code]);
         $this->assertSame(120, (int) round(now()->diffInSeconds(Carbon::parse($this->row($id)->next_attempt_at))));
         $this->travel(120)->seconds();
-        $this->attempt($tenant, $id);
+        $this->runDeliveryAttempt($tenant, $id);
         $this->assertSame(3600, (int) round(now()->diffInSeconds(Carbon::parse($this->row($id)->next_attempt_at))));
         $this->travel(3600)->seconds();
-        $this->attempt($tenant, $id);
+        $this->runDeliveryAttempt($tenant, $id);
         $this->assertSame(['delivered', 3, null], [$this->row($id)->status, (int) $this->row($id)->attempts, $this->row($id)->payload]);
     }
 
@@ -121,7 +121,7 @@ class TrackingDeliveryTest extends TestCase
     {
         [$tenant, $store, $h, $id] = $this->pendingPurchase();
         Http::fake(['graph.facebook.com/*' => Http::response(['error' => ['code' => 190, 'message' => 'Invalid OAuth access token '.self::META_TOKEN]], 400)]);
-        $this->attempt($tenant, $id);
+        $this->runDeliveryAttempt($tenant, $id);
         $row = $this->row($id);
         $this->assertSame(['failed', 'auth', 1, null], [$row->status, $row->error_code, (int) $row->attempts, $row->next_attempt_at]);
         $integration = $this->integrationRow($tenant, $store, 'meta_pixel');
@@ -152,7 +152,7 @@ class TrackingDeliveryTest extends TestCase
         }
         $this->platformTable('tracking_events')->insert($rows);
         Http::fake(['graph.facebook.com/*' => Http::response(['error' => ['code' => 100, 'message' => 'Invalid parameter']], 400)]);
-        $this->attempt($tenant, $id);
+        $this->runDeliveryAttempt($tenant, $id);
         $integration = $this->integrationRow($tenant, $store, 'meta_pixel');
         $this->assertSame(['needs_attention', ['delivery_failing']], [$integration->status, $integration->attentionReasons()]);
         $this->assertSame(20, $integration->attention[0]['count']);
@@ -215,7 +215,7 @@ class TrackingDeliveryTest extends TestCase
         Http::fake(['graph.facebook.com/*' => function (Request $r) {
             return Http::response(['error' => ['code' => 190, 'message' => 'bad token '.self::META_TOKEN]], 401);
         }]);
-        $this->attempt($tenant, $id);
+        $this->runDeliveryAttempt($tenant, $id);
         $joined = implode("\n", $lines);
         $this->assertNotSame('', $joined);
         $this->assertStringNotContainsString(self::META_TOKEN, $joined);
