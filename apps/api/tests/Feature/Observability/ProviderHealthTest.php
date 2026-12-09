@@ -34,7 +34,9 @@ class ProviderHealthTest extends TestCase
 
     private function window(string $provider): array
     {
-        return app(Windows::class)->providerMinutes($provider, 1)[Keys::minute(CarbonImmutable::now())];
+        // The current and the previous minute together: calls made just before a minute boundary land in the earlier
+        // bucket, so reading only "now" flaked when a test crossed hh:mm:00.
+        return Windows::sum(app(Windows::class)->providerMinutes($provider, 2));
     }
 
     public function test_faked_responses_fire_response_received(): void

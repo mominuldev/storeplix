@@ -204,7 +204,8 @@ describe('Integration health page (2149:10653)', () => {
       status: 'identified',
       body: 'Pathao booking calls time out.',
     });
-    expect(await screen.findByRole('heading', { name: 'Pathao API latency degraded', level: 1 })).toBeInTheDocument();
+    // Navigation + two fetches: the default 1 s findBy wait flaked on loaded CI runners.
+    expect(await screen.findByRole('heading', { name: 'Pathao API latency degraded', level: 1 }, { timeout: 5_000 })).toBeInTheDocument();
   }, 20_000);
 });
 
