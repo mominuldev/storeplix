@@ -48,6 +48,10 @@ RUN set -eux; \
     apk add --no-cache bash curl jq openssl su-exec tini tzdata \
         lz4-libs zstd-libs libbz2 libxml2 zlib; \
     if ! ls /usr/local/lib/libpq.so.5* >/dev/null 2>&1; then apk add --no-cache libpq; fi; \
+    # The base image's gosu is a Go binary whose stdlib Trivy flags (High/Critical, fixed only in newer Go). su-exec (C,
+    # Alpine branch, security fixes via apk) takes the same `gosu USER CMD...` form the postgres entrypoint uses.
+    rm -f /usr/local/bin/gosu; mkdir -p /usr/local/sbin; ln -s /sbin/su-exec /usr/local/sbin/gosu; \
+    gosu postgres true; \
     install -d -o postgres -g postgres -m 0750 /var/spool/pgbackrest /var/log/pgbackrest /var/lib/pgbackrest; \
     install -d -o postgres -g postgres -m 0700 /var/spool/storeplix-backup; \
     install -d -m 0755 /etc/pgbackrest /etc/postgresql /etc/storeplix
