@@ -2908,13 +2908,14 @@ jobs:
           echo "k6=${k6}" >> "$GITHUB_OUTPUT"
           echo "node=${node}" >> "$GITHUB_OUTPUT"
           echo "k6: ${k6}"
-      - name: nginx -t (api.conf + metrics.conf as mounted by nginx-load)
+      - name: nginx -t (api.conf + metrics.conf + security-headers.conf as mounted by nginx-load)
         run: |
           img=$(docker compose --profile loadtest config --format json | jq -r '.services["nginx-load"].image')
           docker run --rm --add-host api:127.0.0.1 \
             -v "$PWD/infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
             -v "$PWD/infrastructure/nginx/conf.d/api.conf:/etc/nginx/conf.d/api.conf:ro" \
             -v "$PWD/infrastructure/nginx/conf.d/metrics.conf:/etc/nginx/conf.d/metrics.conf:ro" \
+            -v "$PWD/infrastructure/nginx/conf.d/security-headers.conf:/etc/nginx/conf.d/security-headers.conf:ro" \
             "$img" nginx -t
       - name: k6 inspect tests/load/*.js (fails when there is no script)
         run: |
