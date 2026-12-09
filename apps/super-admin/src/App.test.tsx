@@ -267,7 +267,7 @@ describe('super-admin sign-in (Phase 8.1 §3.1)', () => {
     const nav = screen.getByRole('navigation');
     // PHASE-8-9C §2.2: Support tickets and Help articles return to the sidebar.
     // PHASE-9A §2: Integration health returns (Q106).
-    for (const label of ['Dashboard', 'Merchants', 'Billing', 'Revenue reports', 'Integration health', 'Domains', 'Support tickets', 'Help articles', 'Impersonations', 'Team & roles', 'Audit log', 'Platform settings']) {
+    for (const label of ['Dashboard', 'Merchants', 'Billing', 'Revenue reports', 'Integration health', 'Domains', 'Support tickets', 'Help articles', 'Impersonations', 'Team & roles', 'Audit log', 'Security', 'Platform settings']) {
       expect(within(nav).getByRole('link', { name: label })).toBeInTheDocument();
     }
     expect(within(nav).getByRole('link', { name: 'Revenue reports' })).toHaveAttribute('href', '/revenue');

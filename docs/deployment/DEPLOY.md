@@ -148,3 +148,89 @@ times. If 5xx or p95 rise and stay up for 5 minutes → roll back ([ROLLBACK.md 
 - A release that changes `postgres` or the backup image: that is a DB VM change, done separately in a quiet window
   ([BACKUP-RESTORE.md §2.4](BACKUP-RESTORE.md#24-database-container-with-archiving)); never in the same deploy.
 - SPAs: §5. They have no deploy or rollback command until hosting is decided.
+
+## 9. Security headers and CSP (Phase 9d)
+PHASE-9D-CONTRACT §2, P9D-4, P9D-7; switches and emergencies: [SECURITY-INCIDENT.md §9](SECURITY-INCIDENT.md#9-csp-rollout-and-emergencies-p9d-4).
+
+**One env file per environment** (`/opt/storeplix/.env`) carries the names below for the API, the storefront and the SPA
+nginx, so the modes the API reports (Security page) are the ones served:
+
+| Name | Production default | Read by |
+|---|---|---|
+| `CSP_MODE_STOREFRONT` | `report-only` until the 14-day clean window, then `enforce` (PO, Change log) | storefront, API (reports) |
+| `CSP_MODE_MERCHANT`, `CSP_MODE_ADMIN` | `enforce` (CI `csp-spa` proves it) | SPA nginx, API (reports) |
+| `CSP_REPORT_SAMPLE_RATE` | `0.1` | storefront |
+| `HSTS_ENABLED` | `true` on staging/production behind HTTPS, `false` elsewhere | storefront, API, SPA nginx |
+| `PLATFORM_DOMAIN` | e.g. `storeplix.com` (platform hosts get HSTS 1 y + includeSubDomains; custom domains 90 d) | storefront, API |
+| `SPA_MEDIA_ORIGINS`, `SPA_SENTRY_ORIGINS`, `SPA_BILLING_FORM_ORIGINS` | media CDN origin; origin of the SPA Sentry DSNs; empty | SPA nginx (`img-src`, `connect-src`, `form-action`) |
+| `SPA_API_FASTCGI` | `api:9000` | SPA nginx (`/api`, `/sanctum/csrf-cookie` same-origin) |
+| `PENTEST_TOOLS_ENABLED` | `false` (staging only `true` during a pentest) | API |
+| `GITHUB_AUDIT_TOKEN`, `GITHUB_AUDIT_REPOSITORY` | fine-grained token, `actions:read` on this repo only; `owner/repo` | API (scheduler) |
+| `AUDIT_CHAIN_ENABLED` | `true` (9d-B) | API |
+
+**SPA hosts (Nginx option of Q412).** Serve the built `dist` of each SPA with the official `nginx` image and:
+`infrastructure/nginx/nginx.conf` → `/etc/nginx/nginx.conf`, `conf.d/security-headers.conf` →
+`/etc/nginx/conf.d/security-headers.conf`, `snippets/` → `/etc/nginx/snippets/`, `production/templates/` →
+`/etc/nginx/templates/` (rendered into `conf.d` at start; every variable of the table above that it names must be **set**,
+empty is fine), an empty file over `/etc/nginx/conf.d/default.conf`, the builds at `/usr/share/storeplix/merchant-dashboard`
+and `/usr/share/storeplix/super-admin`. It listens on `:8080` behind the TLS terminator. Check after a change:
+```bash
+curl -sI -H 'Host: app.<platform domain>' http://127.0.0.1:8080/ | grep -iE 'content-security|strict-transport|permissions-policy|x-frame'
+```
+If another host is chosen (Cloudflare Pages), it must send exactly the headers CI `security-headers` asserts for the
+production SPA; the CSP then has no env switch and changes by deploy.
+
+**Storefront** (set by Next's `proxy.ts`, not nginx; policy and per-provider tracking hosts live in
+`apps/storefront/lib/csp.ts`): `report-only` sends `Content-Security-Policy-Report-Only: <full policy>` **plus** an enforced
+`Content-Security-Policy` carrying only `frame-ancestors …` and `script-src-attr 'nonce-…'` (blocks inline event-handler
+attributes; lets Next find the nonce); `enforce` sends one full `Content-Security-Policy`. `upgrade-insecure-requests` is
+left out in report-only and on `*.localhost`. HSTS needs `HSTS_ENABLED=true` **and** `TRUSTED_PROXY=true` (only then does
+`X-Forwarded-Proto` from our nginx count). nginx's `storefront.conf` adds no security header (it only hides
+`X-Powered-By`), so there is never a second copy.
+
+**API / storefront hosts:** `conf.d/api.conf`, `spa.conf` (local only) and `storefront.conf` need
+`conf.d/security-headers.conf` mounted with them (the whole `conf.d` directory, as in `docker-compose.yml`). nginx adds the
+shared headers only when the upstream sent none, and hides `X-Powered-By`; the API image runs with `expose_php=Off`.
+
+## 10. Hash-chained audit log and Security page (Phase 9d-B)
+PHASE-9D-CONTRACT §4, P9D-15 – P9D-24; incidents: [SECURITY-INCIDENT.md §3, §3a, §10](SECURITY-INCIDENT.md#3-audit-chain-broken-audit_chain_broken).
+
+**No new process.** The one `scheduler` (app-1 only, `schedule:work`, §5) runs the new entries of
+`apps/api/routes/console.php`, all `onOneServer`:
+
+| Command | When | Notes |
+|---|---|---|
+| `audit:seal` | every minute | chains new `audit_logs` rows (≤ 60 s per run); alert `audit_seal_stale` after 15 min behind |
+| `audit:anchor` | daily 00:15 UTC | checkpoints + one anchor → `audit_chain_anchors`, Loki line `audit.chain_anchor`, private disk `platform/audit-anchors/{date}.json` |
+| `audit:verify-chain --scope=incremental` / `--scope=full` | nightly 03:00 Asia/Dhaka / Fridays 03:00 Asia/Dhaka | staff can also start one (queued on `platform`); alert `audit_chain_broken` when the last finished one failed |
+| `security:pull-dependency-audit` | hourly | outbound HTTPS to `api.github.com` + GitHub's artifact download host; no-op while `GITHUB_AUDIT_TOKEN` is empty |
+
+After the deploy that ships the `2026_12_20_*` migrations: `docker compose -f compose.prod.yml exec scheduler php artisan
+schedule:list | grep -E 'audit:|security:'` lists the four; within 2 minutes the audit log shows new rows as *sealed*.
+Rows written before the migration stay **legacy** (unchained, by design, Q441).
+
+**Env** (one env file, §9): `AUDIT_CHAIN_ENABLED=true` (false only in an emergency, decided by the platform lead,
+SECURITY-INCIDENT §3); `GITHUB_AUDIT_TOKEN` + `GITHUB_AUDIT_REPOSITORY` (SECURITY-INCIDENT §10). Egress from app-1 must
+allow `api.github.com:443` and the artifact host GitHub redirects to (the API pins the allowed hosts; nothing else).
+
+**Private bucket for anchors.** In production `PRIVATE_DISK` is the shared private S3-compatible bucket (RUNBOOK §4). The
+anchors live under `platform/audit-anchors/` in it and are only worth something if they can't be silently overwritten:
+- turn on **bucket versioning** (S3 `PutBucketVersioning Status=Enabled`, or the provider's equivalent) before 9d-B goes
+  live, and keep non-current versions of `platform/audit-anchors/` for at least **400 days** (lifecycle rule scoped to
+  that prefix; other prefixes keep their own rules — exports and documents are pruned by the app);
+- the app's bucket credentials need `PutObject`/`GetObject` on the prefix, but **no** `DeleteObjectVersion` /
+  `PutLifecycleConfiguration` / `PutBucketVersioning`; those stay with the platform admin account;
+- object lock / WORM and external notarisation are out of scope (Q442); if the provider offers object lock in
+  governance mode for that prefix, it is a cheap later hardening — record it in OPEN-QUESTIONS rather than enabling it
+  ad hoc.
+Locally (`PRIVATE_DISK=local`) the files land in `apps/api/storage/app/private/platform/audit-anchors/` (no versioning;
+fine for development).
+
+**Grants (checked by CI `api-rls`).** After the migration the guard trigger `audit_logs_guard` is on `audit_logs` and every
+partition (new monthly partitions inherit it), `storeplix_admin` has no UPDATE/DELETE/TRUNCATE on `audit_logs`, and the
+app role has no privilege on `audit_chain_*`, `dependency_*`, `security_findings`, `security_finding_events`. A
+production check after the deploy, as the DB superuser:
+```bash
+docker compose -f compose.prod.yml exec -T postgres psql -U postgres -d storeplix -AtX -c \
+  "select has_table_privilege('storeplix_admin','public.audit_logs','UPDATE') or has_table_privilege('storeplix_admin','public.audit_logs','DELETE') or has_table_privilege('storeplix_admin','public.audit_logs','TRUNCATE')"   # f
+```

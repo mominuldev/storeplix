@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from '@/lib/zod';
 import type { PaymentMethodBadge, RichTextDoc } from '@storeplix/types';
 import defaultsJson from '@storeplix/themes/modern-commerce/defaults.json';
 import { normalizeRichText } from '@/lib/rich-text';

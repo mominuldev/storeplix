@@ -11,7 +11,23 @@ import {
 import { parseEditorOrigins } from './lib/editor-origins';
 import { isLocalDevHost } from './lib/seo';
 import { STOREFRONT_PATH_HEADER, redirectablePath } from './lib/primary-host';
-import { isHostSuspended, needsSuspensionCheck } from './lib/suspension';
+import { needsSuspensionCheck } from './lib/suspension';
+import { getHostProfile } from './lib/host-profile';
+import {
+  ALL_PIXELS,
+  NONCE_HEADER,
+  cspEnvInput,
+  cspHeaderPlan,
+  hstsEnabled,
+  hstsValue,
+  newNonce,
+  platformDomain,
+  requestIsSecure,
+  sampleReport,
+  sharedSecurityHeaders,
+  type CspHeaderPlan,
+} from './lib/csp';
+import type { BrowserPixel } from './lib/tracking-ids';
 import { UNAVAILABLE_HEADERS, UNAVAILABLE_STATUS, unavailableHtml } from './lib/unavailable';
 import { TEST_MODE_COOKIE, TEST_MODE_MAX_AGE, TEST_MODE_PARAM, sanitizeTestToken } from './lib/tracking-context';
 import { REQUEST_ID_HEADER, REQUEST_ID_HEADER_KEY, requestIdFrom } from './lib/request-id';
@@ -43,49 +59,121 @@ export const HEALTH_PATH = '/api/health';
  * Request id (PHASE-9A P9A-4): a valid inbound `X-Request-Id` is kept, anything else replaced by a fresh ULID; the id
  * goes to server components as a request header (client-supplied values are always overwritten by the checked one)
  * and back on every response this proxy produces (pages, 400, redirects, 503).
+ *
+ * Security headers (PHASE-9D §2.1, §2.4, §2.6): every page response (incl. 400 and 503) gets a per-request nonce CSP
+ * from `lib/csp.ts` — the nonce goes to rendering in the request's `Content-Security-Policy` header (Next puts it on
+ * its own inline scripts) and in `x-nonce`; client-supplied values of both are always replaced or removed. The
+ * tracking hosts come from the cached host profile (the same lookup as suspension); on lookup failure the union of
+ * all providers is allowed for that response. Every response gets the shared header set and, on HTTPS outside local
+ * dev with `HSTS_ENABLED`, HSTS (platform hosts 1 year + includeSubDomains, custom domains 90 days).
  */
 export async function proxy(request: NextRequest): Promise<NextResponse> {
   const requestId = requestIdFrom(request.headers);
   if (request.nextUrl.pathname === HEALTH_PATH) return healthPassThrough(request, requestId);
   const host = resolveRequestHost(request.headers, { trustedProxy: isTrustedProxy() });
-  if (host && needsSuspensionCheck(request.method, request.nextUrl.pathname) && (await isHostSuspended(host))) {
-    const res = unavailableProxyResponse(request.method);
+  const profile = host && needsSuspensionCheck(request.method, request.nextUrl.pathname) ? await getHostProfile(host) : null;
+  if (host && profile?.suspended) {
+    const res = unavailableProxyResponse(request.method, pagePlan(host, false, []));
     res.headers.set(REQUEST_ID_HEADER, requestId);
+    finishHeaders(res, request, host);
     return res;
   }
-  return routeRequest(request, requestId);
+  // No profile (lookup failed, no key, or not a page request): allow every provider's hosts for this response.
+  return routeRequest(request, requestId, profile ? profile.pixels : ALL_PIXELS);
 }
 
 /** `/api/health`: no tenant handling at all, only the request id (exported for tests). */
 export function healthPassThrough(request: NextRequest, requestId: string = requestIdFrom(request.headers)): NextResponse {
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set(REQUEST_ID_HEADER_KEY, requestId);
+  stripCspRequestHeaders(requestHeaders);
   const res = NextResponse.next({ request: { headers: requestHeaders } });
   res.headers.set(REQUEST_ID_HEADER, requestId);
+  sharedSecurityHeaders(res.headers);
   return res;
 }
 
 /** The 503 "temporarily unavailable" answer for a suspended shop (exported for tests). */
-export function unavailableProxyResponse(method: string): NextResponse {
-  const res = new NextResponse(method === 'HEAD' ? null : unavailableHtml(), { status: UNAVAILABLE_STATUS, headers: UNAVAILABLE_HEADERS });
+export function unavailableProxyResponse(method: string, plan: CspHeaderPlan | null = null): NextResponse {
+  const html = unavailableHtml(plan?.request?.nonce);
+  const res = new NextResponse(method === 'HEAD' ? null : html, { status: UNAVAILABLE_STATUS, headers: UNAVAILABLE_HEADERS });
   setFramingHeaders(res, false);
+  if (plan) applyPlan(res, plan);
   return res;
 }
 
-/** Everything the proxy does for a shop that is not suspended (synchronous; exported for tests). */
-export function routeRequest(request: NextRequest, requestId: string = requestIdFrom(request.headers)): NextResponse {
-  const res = routeShopRequest(request, requestId);
-  res.headers.set(REQUEST_ID_HEADER, requestId);
-  return res;
-}
-
-function routeShopRequest(request: NextRequest, requestId: string): NextResponse {
+/**
+ * Everything the proxy does for a shop that is not suspended (synchronous; exported for tests). `pixels` = the
+ * store's active browser pixels from the host profile; default: all providers (profile unknown).
+ */
+export function routeRequest(
+  request: NextRequest,
+  requestId: string = requestIdFrom(request.headers),
+  pixels: readonly BrowserPixel[] = ALL_PIXELS,
+): NextResponse {
   const host = resolveRequestHost(request.headers, { trustedProxy: isTrustedProxy() });
+  const res = routeShopRequest(request, requestId, host, pixels);
+  res.headers.set(REQUEST_ID_HEADER, requestId);
+  finishHeaders(res, request, host);
+  return res;
+}
+
+/** The page CSP plan for one response (fresh nonce, sampled report directives). Exported for tests. */
+export function pagePlan(host: string | null, previewCookie: boolean, pixels: readonly BrowserPixel[]): CspHeaderPlan {
+  const env = cspEnvInput();
+  return cspHeaderPlan({
+    mode: env.mode,
+    nonce: newNonce(),
+    pixels,
+    dev: env.dev,
+    frameAncestors: framingPolicy(previewCookie),
+    localHost: host === null || isLocalDevHost(host),
+    report: sampleReport(env.sampleRate),
+    mediaOrigins: env.mediaOrigins,
+    sentry: env.sentry,
+  });
+}
+
+/** Pages get the CSP; the storefront's own JSON/route API (`/api/*`) keeps only the framing policy. */
+function wantsPageCsp(pathname: string): boolean {
+  return !/^\/api(?:\/|$)/.test(pathname);
+}
+
+/** A client may not choose the nonce or the policy the renderer sees. */
+function stripCspRequestHeaders(headers: Headers) {
+  headers.delete('content-security-policy');
+  headers.delete('content-security-policy-report-only');
+  headers.delete(NONCE_HEADER);
+}
+
+function applyPlan(res: NextResponse, plan: CspHeaderPlan) {
+  for (const [k, v] of Object.entries(plan.response)) res.headers.set(k, v);
+}
+
+/** Shared headers (§2.4) + HSTS (§2.6) on every response the proxy produces. */
+function finishHeaders(res: NextResponse, request: NextRequest, host: string | null) {
+  sharedSecurityHeaders(res.headers);
+  const hsts = host
+    ? hstsValue({
+        host,
+        enabled: hstsEnabled(),
+        secure: requestIsSecure(request.headers, request.nextUrl.protocol, isTrustedProxy()),
+        platformDomain: platformDomain(),
+        localHost: isLocalDevHost(host),
+      })
+    : null;
+  if (hsts) res.headers.set('Strict-Transport-Security', hsts);
+}
+
+function routeShopRequest(request: NextRequest, requestId: string, host: string | null, pixels: readonly BrowserPixel[]): NextResponse {
   if (!host) {
-    return new NextResponse('Bad Request: invalid host', {
+    const res = new NextResponse('Bad Request: invalid host', {
       status: 400,
       headers: { 'content-type': 'text/plain; charset=utf-8' },
     });
+    setFramingHeaders(res, false);
+    applyPlan(res, pagePlan(null, false, []));
+    return res;
   }
 
   if (request.nextUrl.searchParams.has(PREVIEW_PARAM) && (request.method === 'GET' || request.method === 'HEAD')) {
@@ -101,8 +189,16 @@ function routeShopRequest(request: NextRequest, requestId: string): NextResponse
   const path = redirectablePath(request.method, request.nextUrl.pathname, request.nextUrl.search);
   if (path !== null) requestHeaders.set(STOREFRONT_PATH_HEADER, path);
   else requestHeaders.delete(STOREFRONT_PATH_HEADER);
+  const previewCookie = sanitizePreviewToken(request.cookies.get(PREVIEW_COOKIE)?.value) !== null;
+  stripCspRequestHeaders(requestHeaders);
+  const plan = wantsPageCsp(request.nextUrl.pathname) ? pagePlan(host, previewCookie, pixels) : null;
+  if (plan?.request) {
+    requestHeaders.set('content-security-policy', plan.request.csp);
+    requestHeaders.set(NONCE_HEADER, plan.request.nonce);
+  }
   const res = NextResponse.next({ request: { headers: requestHeaders } });
-  setFramingHeaders(res, sanitizePreviewToken(request.cookies.get(PREVIEW_COOKIE)?.value) !== null);
+  setFramingHeaders(res, previewCookie);
+  if (plan) applyPlan(res, plan);
   if (isPrivateCommercePath(request.nextUrl.pathname)) res.headers.set('Cache-Control', 'private, no-store');
   // Payment-link pages carry the link token in the path: never send it as a Referer (gateway, CDN).
   if (/^\/(?:pay|u|r|m)(?:\/|$)/.test(request.nextUrl.pathname)) res.headers.set('Referrer-Policy', 'no-referrer');

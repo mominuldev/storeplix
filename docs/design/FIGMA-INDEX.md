@@ -630,3 +630,47 @@ States follow `148:34032`. All times Asia/Dhaka.
   `received_at`. List newest first, cursor pagination; detail for the drawer.
 - *Actions*: none in the UI (read-only). Writes only come from the backup host / drill script with
   `BACKUP_REPORT_TOKEN`. Feeds the Backups component in health (status, metrics, note) and the alert evaluator.
+
+## Phase 9d — Security hardening (super admin) (page 5:189, section `2167:11865` "Platform · Security (Phase 9d)")
+Roadmap 9.4 + Q100 (hash-chained audit log, Verify chain, before/after diff). New section right of the 9b section
+`2157:11252` (x 20760, y 8874). Desktop frames are copies of existing frames (originals **not** edited): the Security
+page is cut from Backups `2158:11503`, the drawer from the restore-drill drawer `2159:12908` with fields from Open incident
+`2153:11184`, the states board from `2157:12365`, the audit log variants from `39:16118`. Same shell, tokens, text styles
+and components (PlatformSidebar `15:2` with **Platform settings** active, Button `3:19`, StatusPill `31:6633`, Pill).
+**Audit log `39:16118` already shows** Verify chain, the "Kept 2 years, tamper-evident" banner with "Chain intact", and an
+expanded row with Before / After diff, Event/Request ID, session, user agent and "Entry hash ← prev" — build it as drawn
+(un-hides the Q100 parts); the 9d frames add only the missing states. **Mobile:** two 390 px frames were added on request
+(the super admin was desktop-only so far, Q125/Q137); other screens follow the 9a rule (cards 2-up then 1-up, tables
+scroll inside their card). Merchant side: nothing — merchant frames have no audit diff or chain (Staff "Activity &
+security" `89:26779` is a different feature). States follow `148:34032`. All times Asia/Dhaka.
+
+| Screen / route | Node id | Build notes |
+|---|---|---|
+| Security hardening `/security` (proposed; reached from Platform settings › Security) | `2167:11866` | Breadcrumb Platform settings / Security hardening. Header `2167:11882`: title + pill (`n high open` warning, or "No high findings" success), sub-line, secondary **Read the security runbook** (only action). Stat tiles `2167:11889` + `2167:11911`: **Open high & critical** (n; pentest · dependency split; red when > 0), **Dependency audit** (age of last run; critical/high/moderate/low counts), **CSP reports · 24 h** (count; directives · apps · % extension noise), **Pentest · {month}** (fixed / total; open by severity, retest date), **Audit chain** (Intact green / Broken red / Not verified; last verified · entry count · schedule), **CSP mode** (Enforced / Report-only per app). Notice `2167:11933` "Fix findings in code, not here". **Dependency audit** panel `2167:11936` (read-only) in three columns: API · composer, JS workspace · pnpm (last run + duration, packages, advisories by severity, Passed/Failed), Policy (CI fails on high + critical, ignored count + expiry, ignore rule needs reason + expiry ≤ 90 days, report sent by CI). **Open dependency advisories** `2167:11983` + table `2167:11986`: PACKAGE (+ app · dev only) · ADVISORY · INSTALLED · FIXED IN · SEVERITY pill + status text (Open · n days / PR / Ignored until …); moderate and above, Load more. **CSP violation reports · last 24 h** `2169:13001` + table `2169:13004`: DIRECTIVE · APP · REPORTS · PAGES · LAST SEEN · TOP BLOCKED ORIGINS (class pill Extensions / Content / Review / Investigate + "origin n · origin n"). **Pentest findings** `2167:12103` + table `2167:12106`: FINDING (title + "PT-n · area") · OWNER · SEVERITY (coloured text) · DUE · RETEST (Pending / — / Passed date) · STATUS pill (Open info, Fixing warning, Fixed success, Accepted risk neutral); open first; row opens the drawer |
+| Drawer · Pentest finding | `2167:12189` | 520 px right drawer over the Security page. Header: "PT-n · title" + severity pill, "Pentest {month} · report § · found {date}", close. **Finding** (read-only from the report): Area, Severity (+ CVSS), Found, Linked fix, Retest, Reference (vendor PDF stays private, never uploaded). **Update** form `2169:13307`: Status `2169:13275` radio cards Open / Fixing / Fixed / Accepted risk; Owner select `2169:13289` (platform team); Due date `2169:13295` (defaults by severity: High 30 d, Medium 60, Low 90); Note · required `2169:13301` (≥ 10 chars). **History** (status/owner/due changes, who, when). **Description**. Info box "Status rules": Fixed needs a passed retest (date + who), Accepted risk needs reason + expiry; severity/description not editable. Footer "Logged as {admin}" + Cancel / **Save changes**; writes `audit_logs` |
+| Audit log — Verifying chain | `2167:12454` | Copy of `39:16118`: banner `2167:12471` "Verifying the chain…" + progress bar `2169:13324` + "n of N entries · about x min left · you can leave this page", pill info "Verifying n%"; Verify chain button `2167:12469` disabled "Verifying…". Verification runs as a queued job; the page polls |
+| Audit log — Chain broken | `2167:12663` | Banner `2167:12680` in danger: "Chain broken at entry #n" + which entry (time · action) + "later entries can't be proven untouched · super admins emailed · runbook" + checked at / entry count, pill "Chain broken", **Show entry** `2169:13327` (scrolls to and expands that row). Broken row `2167:12863` tinted danger. Expanded row shows the existing diff + hashes |
+| States board | `2167:12284` | Security page loading `2167:12288`; load error `2167:12320` (Try again); no dependency audit yet `2167:12328` (CI job / report token + runbook); no pentest findings `2167:12336`; no CSP reports in 24 h `2169:13329`; no open advisories `2169:13341`. Banners `2167:12343`: dependency audit stale `2167:12344`; finding save conflict 409 `2169:13353` (Reload); **audit chain banner states** never verified `2169:13359`, verifying `2169:13365`, intact `2169:13371`, broken `2169:13377`, check failed / timed out `2169:13383` |
+| Security · mobile 390 | `2170:13004` | Stat tiles 2-up, notice, Dependency audit as key/value list, advisories / CSP / pentest as stacked list items (title + pill + meta + note), Load more. Tap a finding → drawer as a full-screen sheet |
+| Audit log · chain broken + entry · mobile 390 | `2170:13131` | Verify chain / Filters · n / Export CSV, broken banner + Show entry, expanded entry card (pill "Hash mismatch", reason, IP, event ID, stored vs recomputed vs previous hash, Before and After stacked with removed/added line tints, Copy JSON / Collapse), entry cards, Previous / Next |
+
+**Fields per screen (for the 9d contract).**
+- *Security summary*: `open_high_count` {`pentest`, `dependency`}, `dependency_audit` {`last_run_at`, `stale`, `counts` by
+  severity, `ecosystems[]` {`key` (composer | pnpm), `packages`, `counts`, `result`, `duration_seconds`}, `ignored_count`,
+  `next_ignore_expiry`}, `csp` {`reports_24h`, `directives`, `apps`, `extension_share`, `mode_per_app`}, `pentest`
+  {`label`, `fixed`, `total`, `open_by_severity`, `retest_on?`}, `audit_chain` (see below).
+- *Advisory*: `id`, `package`, `ecosystem`, `apps[]`, `dev_only`, `advisory_id`, `title`, `severity` (critical | high |
+  moderate | low), `installed_version`, `fixed_version?`, `first_seen_at`, `status` (open | ignored), `ignored_until?`,
+  `ignore_reason?`, `linked_pr?`. Cursor pagination.
+- *CSP group* (24 h): `directive`, `app` (api | merchant | admin | storefront), `reports`, `pages`, `last_seen_at`,
+  `classification` (extension | content | review | investigate), `top_blocked_origins[]` {`origin`, `count`}. Stored per
+  report: directive, blocked origin, page path, app, time — no cookies, IP or body.
+- *Pentest finding*: `id`, `ref` (PT-n), `title`, `area`, `severity`, `cvss?`, `found_at`, `report_ref`, `description`,
+  `owner`, `due_on`, `status` (open | fixing | fixed | accepted_risk), `retest` {`status` (pending | passed | failed),
+  `at?`, `by?`}, `linked_fix?`, `accepted_until?`, `history[]` {`kind`, `from?`, `to?`, `note`, `actor`, `at`}.
+  *Action*: update status / owner / due with a required note (Fixed needs retest passed; Accepted risk needs reason +
+  expiry); writes `audit_logs`; 409 on stale version.
+- *Audit chain*: `status` (never_verified | verifying | intact | broken | failed), `last_verified_at`, `entries_checked`,
+  `entries_total`, `progress_percent?`, `broken_at?` {`entry_id`, `sequence`, `occurred_at`, `action`}, `failure_reason?`,
+  `next_scheduled_at`. *Action*: Verify chain (queued, one at a time, writes `audit_logs`). *Entry*: `sequence`,
+  `hash`, `prev_hash`, `hash_valid` (for the broken row), `before` / `after` JSON (secrets redacted) for the diff.

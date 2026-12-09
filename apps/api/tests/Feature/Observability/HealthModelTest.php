@@ -246,7 +246,7 @@ class HealthModelTest extends TestCase
                 ->assertJsonPath('data.range', $range)
                 ->assertJsonCount(4, 'data.groups')
                 ->assertJsonCount(15, 'data.queues.queues')
-                ->assertJsonCount(10, 'data.alert_rules') // 7 (9a) + 3 backup rules (9b, no_data while not monitored)
+                ->assertJsonCount(12, 'data.alert_rules') // 7 (9a) + 3 backup rules (9b, no_data while not monitored) + 2 audit chain rules (9d-B)
                 ->assertJsonPath('data.groups.0.key', 'platform')
                 ->assertJsonPath('data.groups.1.components.1.key', 'pathao')
                 ->assertJsonCount(24, 'data.groups.0.components.0.sparkline')
@@ -297,6 +297,11 @@ class FakeRedisProbe extends RedisProbe
 class BrokenStore implements ObservabilityStore
 {
     public function increment(array $increments, array $ttls = []): void
+    {
+        throw new RuntimeException('down');
+    }
+
+    public function incrementCapped(string $key, string $field, string $overflowField, int $maxFields, int $amount, int $ttl): string
     {
         throw new RuntimeException('down');
     }

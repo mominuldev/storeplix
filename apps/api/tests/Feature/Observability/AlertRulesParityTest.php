@@ -102,4 +102,19 @@ class AlertRulesParityTest extends TestCase
         $seconds($a['restore_drill_overdue']['expr'], $c('restore_drill_overdue'), 86400, 'restore_drill_overdue');
         $this->assertStringContainsString('kind="restore_drill"', $a['restore_drill_overdue']['expr']);
     }
+
+    /** PHASE-9D P9D-23: the audit chain pair reads the gauges this API renders, with the same threshold. */
+    public function test_audit_chain_rules_match(): void
+    {
+        $a = $this->alerts();
+        foreach (AlertRules::AUDIT_CHAIN_KEYS as $key) {
+            $this->assertArrayHasKey($key, $a, "Prometheus twin for {$key}");
+        }
+        $this->assertStringContainsString('storeplix_audit_chain_last_verify_ok', $a['audit_chain_broken']['expr']);
+        $this->assertStringContainsString('== 0', $a['audit_chain_broken']['expr']);
+        $this->assertSame('sev1', $a['audit_chain_broken']['severity']);
+        $this->assertStringContainsString('storeplix_audit_oldest_unsealed_seconds', $a['audit_seal_stale']['expr']);
+        $this->assertStringContainsString('> '.(int) AlertRules::config('audit_seal_stale')['threshold'], $a['audit_seal_stale']['expr']);
+        $this->assertSame((int) config('audit.chain.seal_stale_seconds'), (int) AlertRules::config('audit_seal_stale')['threshold']);
+    }
 }

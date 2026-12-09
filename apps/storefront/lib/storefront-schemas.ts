@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import type { PageStatus, StorefrontMedia, StorefrontNavItem, StorefrontNavMenu, StorefrontProductCard } from '@storeplix/types';
 import { sanitizeImageUrl, sanitizeMediaId, sanitizeNavHref } from './sanitize';
 import { cleanText } from './text';

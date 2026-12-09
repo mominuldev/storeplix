@@ -1,0 +1,72 @@
+# Phase 9d (PHASE-9D-CONTRACT §3, P9D-9, S395): gitleaks config for CI `secrets-scan` (PR commits) and the one-off
+# full-history scan. Default rules + ONE allowlist: the DEV-ONLY defaults named in SECURITY §4 (docker-compose.yml,
+# infrastructure/docker/.env.example, the DB role passwords equal to the role names) and the CI sentinel values in
+# .github/workflows/ci.yml, each by its EXACT value — public by design, never valid outside local/CI. Plus one public
+# vendor constant. Nothing else is allowlisted by rule, path or pattern.
+#
+# Historic findings in test fixtures (generated test keys, fake tokens in tests) were triaged once in 9d-A and are
+# listed by fingerprint (commit:file:rule:line, no secret) in .github/security/.gitleaksignore — a NEW commit with such a
+# value is flagged again on purpose. Adding a value here needs a reason in the PR and must never be a real credential.
+title = "Store Plix gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "DEV-ONLY compose/.env.example defaults and CI sentinels (SECURITY §4), exact values"
+regexTarget = "secret"
+regexes = [
+    '''^ci\-backup\-access\-key\-7f3a$''',
+    '''^ci\-backup\-cipher\-pass\-9b0e4c7d$''',
+    '''^ci\-backup\-report\-token\-01234567$''',
+    '''^ci\-backup\-secret\-key\-5d81c2e9$''',
+    '''^ci\-cache\-ops\-password\-71d0e95f$''',
+    '''^ci\-cache\-password\-4b9e17a2$''',
+    '''^ci\-metrics\-token\-01234567$''',
+    '''^ci\-metrics\-token\-0123456789abcdef0123$''',
+    '''^ci\-replica\-admin\-8f42$''',
+    '''^ci\-replica\-app\-5d0e$''',
+    '''^ci\-replica\-owner\-1a7c$''',
+    '''^ci\-replica\-superuser\-6c1f2a$''',
+    '''^ci\-replication\-pass\-93be7d40$''',
+    '''^ci\-owner$''',
+    '''^ci\-sentinel\-revalidate\-9d2b$''',
+    '''^ci\-sentinel\-reve\-api\-7a1$''',
+    '''^ci\-sentinel\-reve\-secret\-5c2$''',
+    '''^ci\-sentinel\-storefront\-key\-3f9a1c7e$''',
+    '''^ci\-domains\-ask\-key\-0b7d4e19a3c2$''',
+    '''^base64:97PbbDQ\+sQ8MRru928hXvVNBBCs\+bsxiMkiVbd3d0pc=$''',
+    '''^base64:P2trMOEIZOjU\+PUwTq1Eku5WzS2swe4JuHKrJI4sLoY=$''',
+    '''^dev\-backup\-cipher\-pass\-change\-me\-0123456789$''',
+    '''^dev\-backup\-secret\-change\-me\-0123456789$''',
+    '''^dev\-backup\-report\-token\-change\-me\-0123456789$''',
+    '''^dev\-domains\-ask\-key\-change\-me$''',
+    '''^dev\-gotenberg\-change\-me$''',
+    '''^dev\-grafana\-change\-me$''',
+    '''^dev\-replication\-change\-me$''',
+    '''^dev\-revalidate\-secret\-change\-me$''',
+    '''^dev\-storefront\-cache\-change\-me$''',
+    '''^dev\-storefront\-cache\-ops\-change\-me$''',
+    '''^dev\-storefront\-key\-change\-me$''',
+    '''^dev\-metrics\-token\-change\-me\-0123456789abcdef$''',
+    '''^load\-admin\-change\-me$''',
+    '''^load\-app\-change\-me$''',
+    '''^load\-metrics\-token\-change\-me\-0123456789$''',
+    '''^load\-owner\-change\-me$''',
+    '''^load\-postgres\-change\-me$''',
+    '''^load\-revalidate\-secret\-change\-me$''',
+    '''^load\-storefront\-cache\-change\-me$''',
+    '''^load\-storefront\-cache\-ops\-change\-me$''',
+    '''^load\-storefront\-key\-change\-me$''',
+    '''^storeplix_app$''',
+    '''^storeplix_admin$''',
+    '''^storeplix_owner$''',
+    '''^storeplix\-dev\-backup$''',
+]
+
+[[allowlists]]
+description = "Pathao's published webhook integration header value (public, the same for every merchant; PathaoCourier)"
+regexTarget = "secret"
+regexes = [
+    '''^f3992ecc-59da-4cbe-a049-a13da2018d51$''',
+]

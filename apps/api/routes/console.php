@@ -125,3 +125,21 @@ Schedule::command('health:prune')->dailyAt('03:55')->timezone('UTC')->withoutOve
 // reports run on the backup host (systemd timers), never here; `backups:fake`, `verify-restore`, `export-tenant-rows`
 // and `record-tenant-recovery` are manual.
 Schedule::command('backups:prune')->dailyAt('04:05')->timezone('UTC')->withoutOverlapping()->onOneServer();
+
+// Phase 9c (PHASE-9C §3.2): audit_logs monthly partitions, 3 months ahead, through the owner's definer function.
+Schedule::command('audit:ensure-partitions --months=3')->dailyAt('02:50')->timezone('UTC')->withoutOverlapping()->onOneServer();
+
+// Phase 9d-A (PHASE-9D §2.5): CSP report groups from Redis into csp_violation_counts every 5 minutes (the last 3 UTC
+// hours, totals set, idempotent); rows older than 30 days pruned daily.
+Schedule::command('security:flush-csp-reports')->everyFiveMinutes()->withoutOverlapping()->onOneServer();
+Schedule::command('security:prune-csp-reports')->dailyAt('04:15')->timezone('UTC')->withoutOverlapping()->onOneServer();
+
+// Phase 9d-B (PHASE-9D §4.3 – §4.5, P9D-16, P9D-19, P9D-20, P9D-24): audit chain sealing (every minute), checkpoints +
+// anchor (daily 00:15 UTC), verification (incremental nightly 03:00 Dhaka except Friday, full Friday 03:00 Dhaka), the
+// verification timeout reaper, and the dependency-audit pull (hourly). All on one server.
+Schedule::command('audit:seal')->everyMinute()->withoutOverlapping(5)->onOneServer();
+Schedule::command('audit:anchor')->dailyAt('00:15')->timezone('UTC')->withoutOverlapping()->onOneServer();
+Schedule::command('audit:verify-chain --scope=incremental')->days([0, 1, 2, 3, 4, 6])->at('03:00')->timezone('Asia/Dhaka')->withoutOverlapping(240)->onOneServer()->runInBackground();
+Schedule::command('audit:verify-chain --scope=full')->fridays()->at('03:00')->timezone('Asia/Dhaka')->withoutOverlapping(720)->onOneServer()->runInBackground();
+Schedule::command('audit:reap-verifications')->everyFiveMinutes()->withoutOverlapping()->onOneServer();
+Schedule::command('security:pull-dependency-audit')->hourly()->withoutOverlapping()->onOneServer();

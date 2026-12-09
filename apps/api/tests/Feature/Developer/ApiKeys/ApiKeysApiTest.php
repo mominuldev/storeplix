@@ -95,7 +95,7 @@ class ApiKeysApiTest extends TestCase
         [$id, $plain] = $this->createKey($h, ['orders:read']);
 
         $this->api($h, 'PATCH', "/api/v1/api-keys/{$id}", ['name' => 'Accounting'])->assertOk()->assertJsonPath('data.name', 'Accounting');
-        $this->assertSame(['from' => 'Zapier', 'to' => 'Accounting'], $this->audit('api_key.renamed')->meta);
+        $this->assertSame(['from' => 'Zapier', 'to' => 'Accounting', 'diff' => ['name' => ['before' => 'Zapier', 'after' => 'Accounting']]], $this->audit('api_key.renamed')->meta);
         $this->api($h, 'PATCH', "/api/v1/api-keys/{$id}", ['name' => ''])->assertStatus(422);
         $this->api($h, 'PATCH', "/api/v1/api-keys/{$id}", ['name' => 'Accounting', 'scopes' => ['orders:write']])->assertOk()
             ->assertJsonPath('data.scopes', ['orders:read']); // rename only

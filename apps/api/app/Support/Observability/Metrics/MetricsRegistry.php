@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Support\Observability\Metrics;
 
+use App\Domain\Security\Csp\CspCatalog;
+use App\Domain\Tenancy\Support\ReplicaDb;
 use App\Support\Observability\Keys;
 use App\Support\Observability\Store\ObservabilityStore;
 use Carbon\CarbonImmutable;
@@ -27,6 +29,15 @@ final class MetricsRegistry
     public const PROVIDER_CALLS = 'provider_calls_total';
 
     public const PROVIDER_DURATION = 'provider_call_duration_seconds';
+
+    /** PHASE-9C §2.3: reads sent to the primary although a replica is configured, by reason (ReplicaDb::REASONS). */
+    public const REPLICA_FALLBACKS = 'db_replica_fallbacks_total';
+
+    /** PHASE-9D §2.5: CSP reports counted, by app and disposition (fixed sets). */
+    public const CSP_REPORTS = 'csp_reports_total';
+
+    /** PHASE-9D §2.5: CSP reports not counted, by reason (CspCatalog::DROP_REASONS). */
+    public const CSP_REPORTS_DROPPED = 'csp_reports_dropped_total';
 
     public const OUTCOMES = ['ok', 'error', 'timeout'];
 
@@ -81,6 +92,36 @@ final class MetricsRegistry
     public function recordFailedJob(string $queue): void
     {
         $this->write([[Keys::metric(self::FAILED_JOBS), self::labels(['queue' => self::label($queue)]), 1]]);
+    }
+
+    /** PHASE-9C §2.3: one replica read that went to the primary; reason from a fixed list (anything else = `other`). */
+    public function recordReplicaFallback(string $reason): void
+    {
+        $reason = in_array($reason, ReplicaDb::REASONS, true) ? $reason : 'other';
+        $this->write([[Keys::metric(self::REPLICA_FALLBACKS), self::labels(['reason' => $reason]), 1]]);
+    }
+
+    /** PHASE-9D §2.5: @param array<string, int> $counts "app|disposition" → reports counted */
+    public function recordCspReports(array $counts): void
+    {
+        $ops = [];
+        foreach ($counts as $key => $n) {
+            [$app, $disposition] = array_pad(explode('|', (string) $key, 2), 2, '');
+            if (in_array($app, CspCatalog::APPS, true) && in_array($disposition, CspCatalog::DISPOSITIONS, true) && $n > 0) {
+                $ops[] = [Keys::metric(self::CSP_REPORTS), self::labels(['app' => $app, 'disposition' => $disposition]), $n];
+            }
+        }
+        if ($ops !== []) {
+            $this->write($ops);
+        }
+    }
+
+    public function recordCspDropped(string $reason, int $n = 1): void
+    {
+        $reason = in_array($reason, CspCatalog::DROP_REASONS, true) ? $reason : 'unparseable';
+        if ($n > 0) {
+            $this->write([[Keys::metric(self::CSP_REPORTS_DROPPED), self::labels(['reason' => $reason]), $n]]);
+        }
     }
 
     /** @param array<string, string> $labels */

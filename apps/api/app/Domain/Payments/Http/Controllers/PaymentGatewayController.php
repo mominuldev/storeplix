@@ -15,6 +15,7 @@ use App\Domain\Payments\PaymentUrls;
 use App\Domain\Shared\Http\ApiException;
 use App\Domain\Stores\Models\Store;
 use App\Domain\Stores\Revalidation\StorefrontRevalidationObserver;
+use App\Domain\Tenancy\Support\AuditDiff;
 use App\Domain\Tenancy\Support\AuditLogger;
 use App\Domain\Themes\StoreThemeService;
 use Illuminate\Http\JsonResponse;
@@ -74,6 +75,7 @@ final class PaymentGatewayController
             Store::query()->whereKey($store->id)->lockForUpdate()->first();
             $account = $this->account($store, $provider);
             $replaced = $account !== null;
+            $beforeDiff = ['mode' => $replaced ? $account->mode : null, 'credentials' => $replaced ? 'previous' : null];
             if ($account === null) {
                 $account = new PaymentGatewayAccount;
                 $account->id = $candidate->id;
@@ -97,7 +99,9 @@ final class PaymentGatewayController
             $account->connected_by = $request->user()?->getKey();
             $account->save();
 
-            $this->audit->log('integration.connected', $account, ['kind' => 'payment_gateway', 'provider' => $provider, 'mode' => $mode, 'replaced' => $replaced]);
+            // PHASE-9D §4.6: mode with values; credentials only as changed (hint compared, never stored).
+            $this->audit->log('integration.connected', $account, AuditDiff::attach(['kind' => 'payment_gateway', 'provider' => $provider, 'mode' => $mode, 'replaced' => $replaced],
+                $beforeDiff, ['mode' => $mode, 'credentials' => 'submitted'], 'payment_gateway'));
 
             return $account;
         });
@@ -135,12 +139,14 @@ final class PaymentGatewayController
                     ->update(['is_default' => false, 'revision' => DB::raw('revision + 1'), 'updated_at' => now()]);
             }
             $changed = $enable !== $account->enabled || $default !== $account->is_default;
+            $beforeDiff = ['enabled' => (bool) $account->enabled, 'is_default' => (bool) $account->is_default];
             $account->enabled = (bool) $enable;
             $account->is_default = (bool) $default;
             if ($changed) {
                 $account->revision++;
                 $account->save();
-                $this->audit->log('integration.updated', $account, ['kind' => 'payment_gateway', 'provider' => $provider, 'enabled' => $account->enabled, 'is_default' => $account->is_default]);
+                $this->audit->log('integration.updated', $account, AuditDiff::attach(['kind' => 'payment_gateway', 'provider' => $provider, 'enabled' => $account->enabled, 'is_default' => $account->is_default],
+                    $beforeDiff, ['enabled' => (bool) $account->enabled, 'is_default' => (bool) $account->is_default], 'payment_gateway'));
                 // StorefrontCommerce.payment_methods is cached publicly (≤ 300 s): revalidate after commit.
                 $this->revalidation->dispatch($store->tenant_id, $store->id);
             }

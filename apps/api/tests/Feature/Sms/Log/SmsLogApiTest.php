@@ -70,6 +70,9 @@ class SmsLogApiTest extends TestCase
 
     public function test_filters_validation_and_cursor(): void
     {
+        // Rows are created up to 99 minutes in the past and the "today" filter is a Dhaka date: pin midday so a run just
+        // after Dhaka midnight doesn't push them into yesterday.
+        $this->travelTo(now('Asia/Dhaka')->setTime(12, 0));
         [, $tenant, $store, $h] = $this->smsShop();
         $campaign = $this->inTenant($tenant, function () use ($store) {
             $c = new Campaign;

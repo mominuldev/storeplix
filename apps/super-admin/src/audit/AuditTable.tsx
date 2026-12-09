@@ -1,34 +1,14 @@
-import type { AdminAuditEntry } from '@storeplix/types';
-import { Avatar, Button, cn, copyText } from '@storeplix/ui';
-import { ChevronDown, ChevronRight, Eye } from 'lucide-react';
-import { Fragment, useState, type ReactNode } from 'react';
+import { AUDIT_CHAIN_BREAK_LABELS, type AdminAuditEntry, type AuditChainBreak, type AuditChainRowStatus } from '@storeplix/types';
+import { Avatar, Badge, Button, cn, copyText } from '@storeplix/ui';
+import { ChevronDown, ChevronRight, Eye, ShieldAlert } from 'lucide-react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { formatDate, formatTime } from '../lib/format';
+import { shortHash } from '../security/format';
+import { actionLabel } from './actionLabel';
+import { AuditDiff } from './AuditDiff';
 
-const actionLabels: Record<string, string> = {
-  'admin.login': 'Signed in',
-  'admin.login_failed': 'Sign-in failed',
-  'admin.locked': 'Account locked',
-  'admin.impersonation_started': 'Impersonated shop',
-  'admin.impersonation_ended': 'Impersonation ended',
-  'admin.ip_blocked': 'Blocked by IP allowlist',
-  'tenant.suspended': 'Suspended shop',
-  'tenant.reactivated': 'Reactivated shop',
-  'billing.manual_payment': 'Marked invoice paid',
-  'billing.invoice_voided': 'Voided invoice',
-  'billing.invoice_resent': 'Resent invoice',
-  'subscription.extended': 'Extended subscription',
-  'subscription.plan_comped': 'Changed plan',
-  'subscription.change_scheduled': 'Scheduled plan change',
-};
-
-/** `billing.invoice_voided` → "Voided invoice" (known) or "Billing · invoice voided". */
-export function actionLabel(action: string): string {
-  if (actionLabels[action]) return actionLabels[action];
-  const [scope, ...rest] = action.split('.');
-  const what = rest.join(' ').replace(/_/g, ' ');
-  return what ? `${scope!.charAt(0).toUpperCase()}${scope!.slice(1).replace(/_/g, ' ')} · ${what}` : action;
-}
+export { actionLabel };
 
 export const isImpersonationEntry = (e: AdminAuditEntry) => !!e.impersonation_id || e.action.startsWith('admin.impersonation');
 
@@ -45,21 +25,46 @@ function actorName(e: AdminAuditEntry): { name: string; sub: string } {
   };
 }
 
-// Audit log 39:16118 (§7.1): Time · Actor · Action · Target · IP · Reason · chevron. Impersonation rows are amber
-// (warning-bg). The expanded row shows event id, IP, user agent, reason and the `meta` JSON with Copy JSON; the hash
-// chain, before/after diff and "Open ticket" are hidden (Q100). `showTenant={false}` inside a merchant's tab.
+// Audit log 39:16118 (§7.1, PHASE-9D §7): Time · Actor · Action · Target · IP · Reason · chevron. Impersonation rows are
+// amber (warning-bg); the row named by the newest failed verification is tinted danger (2167:12863). The expanded row
+// (AuditLogRow 43:3961) shows Event ID, Request ID, user agent, IP, "Entry hash ← prev" and the Before / After diff from
+// `changes[]` with Copy JSON (raw `meta` only when there is no diff). Session is not stored, so it is never shown.
+// `focusId` (Show entry) expands that row and scrolls it into view once it is in `rows`. `showTenant={false}` inside a
+// merchant's tab (same component, so the tenant view gets the same expanded row).
 export function AuditTable({
   rows,
   state,
   footer,
   showTenant = true,
+  focusId = null,
+  focusNonce = 0,
+  breaks,
 }: {
   rows: AdminAuditEntry[];
   state?: ReactNode;
   footer?: ReactNode;
   showTenant?: boolean;
+  focusId?: string | null;
+  /** Bumped on every Show entry press so the same row opens again after it was collapsed. */
+  focusNonce?: number;
+  /** Breaks of the newest failed verification by entry id (stored vs recomputed hash in the expanded row). */
+  breaks?: Record<string, AuditChainBreak>;
 }) {
   const [open, setOpen] = useState<string | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
+  const [shownFocus, setShownFocus] = useState<string | null>(null);
+  const present = !!focusId && rows.some((r) => r.id === focusId);
+  // Adjust state while rendering (not in an effect): open the focused row the first time it is in the page.
+  const focusKey = `${focusId}:${focusNonce}`;
+  if (present && focusKey !== shownFocus) {
+    setShownFocus(focusKey);
+    setOpen(focusId);
+  }
+  useEffect(() => {
+    if (!focusId || !present) return;
+    rowRefs.current.get(focusId)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    rowRefs.current.get(focusId)?.focus?.();
+  }, [focusId, focusNonce, present]);
   return (
     <div className="relative overflow-x-auto">
       <table className="w-full min-w-[860px] border-collapse text-left">
@@ -101,9 +106,21 @@ export function AuditTable({
               const expanded = open === e.id;
               const imp = isImpersonationEntry(e);
               const actor = actorName(e);
+              const broken = e.chain?.status === 'broken';
               return (
                 <Fragment key={e.id}>
-                  <tr className={cn('border-b border-border-default align-top', imp ? 'bg-warning-bg/60' : expanded && 'bg-brand-50/60')}>
+                  <tr
+                    ref={(el) => {
+                      if (el) rowRefs.current.set(e.id, el);
+                      else rowRefs.current.delete(e.id);
+                    }}
+                    tabIndex={focusId === e.id ? -1 : undefined}
+                    data-chain={e.chain?.status}
+                    className={cn(
+                      'border-b border-border-default align-top outline-none',
+                      broken ? 'bg-danger-bg/60' : imp ? 'bg-warning-bg/60' : expanded && 'bg-brand-50/60',
+                    )}
+                  >
                     <td className="px-4 py-3">
                       <span className="block text-body whitespace-nowrap text-text-primary">{formatDate(e.created_at)}</span>
                       <span className="block text-caption text-text-muted tabular-nums">{formatTime(e.created_at)}</span>
@@ -119,7 +136,12 @@ export function AuditTable({
                     </td>
                     <td className="px-3 py-3">
                       <span className="block text-body font-medium text-text-primary">{actionLabel(e.action)}</span>
-                      <span className="flex items-center gap-1.5 text-caption text-text-muted">
+                      <span className="flex flex-wrap items-center gap-1.5 text-caption text-text-muted">
+                        {broken && (
+                          <span className="inline-flex items-center gap-1 font-medium text-danger">
+                            <ShieldAlert aria-hidden className="size-3" /> Chain broken
+                          </span>
+                        )}
                         {imp && (
                           <span className="inline-flex items-center gap-1 font-medium text-warning">
                             <Eye aria-hidden className="size-3" /> Impersonation
@@ -159,7 +181,7 @@ export function AuditTable({
                   {expanded && (
                     <tr className="border-b border-border-default bg-surface-card">
                       <td colSpan={showTenant ? 7 : 6} className="px-4 py-4">
-                        <AuditDetails entry={e} />
+                        <AuditDetails entry={e} brk={breaks?.[e.id]} />
                       </td>
                     </tr>
                   )}
@@ -174,48 +196,111 @@ export function AuditTable({
   );
 }
 
-function AuditDetails({ entry }: { entry: AdminAuditEntry }) {
+const CHAIN_ROW_LABELS: Record<AuditChainRowStatus, string> = {
+  sealed: 'Sealed',
+  pending: 'Not sealed yet · sealed within 2 minutes',
+  legacy: 'Before the hash chain (not chained)',
+  broken: 'Chain broken here',
+};
+
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <dt className="text-caption text-text-muted">{label}</dt>
+      <dd className="text-body break-all text-text-primary">{children}</dd>
+    </div>
+  );
+}
+
+function AuditDetails({ entry, brk }: { entry: AdminAuditEntry; brk?: AuditChainBreak }) {
   const [copied, setCopied] = useState(false);
-  const json = JSON.stringify(entry.meta ?? {}, null, 2);
+  const changes = entry.changes ?? [];
+  const chain = entry.chain;
   const facts: [string, string | null][] = [
     ['Event ID', entry.id],
+    ['Request ID', entry.request_id ?? null],
     ['IP', entry.ip],
     ['User agent', entry.user_agent],
     ['Reason', entry.reason],
     ['Subject', entry.subject ? `${entry.subject.type} · ${entry.subject.id}` : null],
     ['Impersonation', entry.impersonation_id],
   ];
+  const copy = (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={async () => {
+        if (await copyText(JSON.stringify({ ...entry }, null, 2))) {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        }
+      }}
+    >
+      {copied ? 'Copied' : 'Copy JSON'}
+    </Button>
+  );
   return (
     <div className="grid gap-5 md:grid-cols-[260px_minmax(0,1fr)]">
       <dl className="flex flex-col gap-3">
         {facts
           .filter(([, v]) => v)
           .map(([k, v]) => (
-            <div key={k} className="flex flex-col gap-0.5">
-              <dt className="text-caption text-text-muted">{k}</dt>
-              <dd className="text-body break-all text-text-primary">{v}</dd>
-            </div>
+            <Fact key={k} label={k}>
+              {v}
+            </Fact>
           ))}
+        {chain && (
+          <Fact label="Entry hash">
+            {chain.hash ? (
+              <span className="font-mono" title={`${chain.hash} ← ${chain.prev_hash ?? ''}`}>
+                {shortHash(chain.hash)} ← prev {shortHash(chain.prev_hash)}
+              </span>
+            ) : (
+              <span className="text-text-secondary">{CHAIN_ROW_LABELS[chain.status]}</span>
+            )}
+            {chain.hash && chain.seq !== null && (
+              <span className="block text-caption text-text-muted">
+                #{chain.seq.toLocaleString('en-US')} · {chain.chain_key === 'platform' ? 'platform chain' : 'shop chain'} · {CHAIN_ROW_LABELS[chain.status]}
+              </span>
+            )}
+          </Fact>
+        )}
       </dl>
-      <div className="flex min-w-0 flex-col gap-2">
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-body font-semibold text-text-primary">Details (meta)</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={async () => {
-              if (await copyText(JSON.stringify({ ...entry }, null, 2))) {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1500);
-              }
-            }}
-          >
-            {copied ? 'Copied' : 'Copy JSON'}
-          </Button>
-        </div>
-        <pre className="max-h-72 overflow-auto rounded-lg border border-border-default bg-surface-subtle p-3 text-caption leading-5 text-text-primary">
-          {json}
-        </pre>
+      <div className="flex min-w-0 flex-col gap-3">
+        {brk && (
+          <section aria-label="Chain break" className="flex flex-col gap-2 rounded-lg border border-danger bg-danger-bg px-3.5 py-3">
+            <div className="flex items-center gap-2">
+              <Badge size="sm" tone="danger">
+                {AUDIT_CHAIN_BREAK_LABELS[brk.reason]}
+              </Badge>
+              <span className="text-caption text-text-secondary">This entry no longer matches its recorded hash.</span>
+            </div>
+            <dl className="grid gap-1 text-caption sm:grid-cols-[110px_minmax(0,1fr)]">
+              <dt className="text-text-muted">Stored</dt>
+              <dd className="font-mono break-all text-text-primary">{brk.stored_hash ?? '—'}</dd>
+              <dt className="text-text-muted">Recomputed</dt>
+              <dd className="font-mono break-all text-text-primary">{brk.recomputed_hash ?? '—'}</dd>
+              <dt className="text-text-muted">Previous</dt>
+              <dd className="font-mono break-all text-text-primary">{brk.prev_hash ?? '—'}</dd>
+            </dl>
+          </section>
+        )}
+        {changes.length > 0 ? (
+          <div className="flex min-w-0 flex-col gap-2">
+            <div className="flex justify-end">{copy}</div>
+            <AuditDiff changes={changes} subject={entry.subject?.type ?? null} />
+          </div>
+        ) : (
+          <div className="flex min-w-0 flex-col gap-2">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-body font-semibold text-text-primary">Details (meta)</span>
+              {copy}
+            </div>
+            <pre className="max-h-72 overflow-auto rounded-lg border border-border-default bg-surface-subtle p-3 text-caption leading-5 text-text-primary">
+              {JSON.stringify(entry.meta ?? {}, null, 2)}
+            </pre>
+          </div>
+        )}
       </div>
     </div>
   );

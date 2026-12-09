@@ -9,6 +9,7 @@ use App\Domain\Developer\External\Http\Middleware\RequireApiScope;
 use App\Domain\Identity\Http\Middleware\EnforceAbsoluteSessionExpiry;
 use App\Domain\Identity\Http\Middleware\RequireStatefulRequest;
 use App\Domain\Identity\Http\Middleware\RequireSurface;
+use App\Domain\Security\Http\SecurityHeaders;
 use App\Domain\Shared\Http\ApiExceptionRenderer;
 use App\Domain\Stores\Http\Middleware\ResolveStorefront;
 use App\Domain\Tenancy\Authorization\RequirePermission;
@@ -62,15 +63,15 @@ return Application::configure(basePath: dirname(__DIR__))
         // app.user_id right after auth:sanctum (before ResolveTenant looks up the membership).
         // Phase 9a (PHASE-9A P9A-4, P9A-6, §4.3): request id, metrics and the access log, right after the RLS reset
         // (which stays first, RlsBypassArchTest). Prepends stack: this list ends up after ResetDatabaseTenant.
-        $middleware->prepend([AssignRequestId::class, RecordHttpMetrics::class, LogRequest::class]);
+        // PHASE-9D §2.3 (P9D-6, S392): SecurityHeaders right after them (outside TrustProxies / ValidatePostSize, so 404/405/
+        // 413/429 answers and the global middleware's own errors carry the headers too).
+        $middleware->prepend([AssignRequestId::class, RecordHttpMetrics::class, LogRequest::class, SecurityHeaders::class]);
         $middleware->prepend(ResetDatabaseTenant::class);
         $middleware->appendToPriorityList(AuthenticatesRequests::class, SetDatabaseUser::class);
 
-        // X-Forwarded-* from the Nginx / Vite proxy in front of the API (comma-separated IPs/CIDRs, or "*").
-        $trusted = array_values(array_filter(array_map('trim', explode(',', (string) env('TRUSTED_PROXIES', '')))));
-        if ($trusted !== []) {
-            $middleware->trustProxies(at: $trusted === ['*'] ? '*' : $trusted);
-        }
+        // X-Forwarded-* from the Nginx / Vite proxy in front of the API: PHASE-9D P9D-10 (Q428, S397) — the framework's
+        // TrustProxies reads `config('trustedproxy.proxies')` (TRUSTED_PROXIES) per request, so cached config keeps it.
+        // Never read env() here: with `php artisan optimize` it returns null and every client shares the proxy's IP.
 
         // Tenant context must exist before route-model binding runs tenant-scoped queries.
         $middleware->prependToPriorityList(SubstituteBindings::class, ResolveTenant::class);

@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { CHECKOUT_OTP_LENGTH, type CheckoutOtpResponse, type FraudCheckoutErrorCode } from '@storeplix/types';
 
 /**

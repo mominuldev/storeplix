@@ -32,6 +32,24 @@ final class RedisObservabilityStore implements ObservabilityStore
         });
     }
 
+    /** Atomic (one Lua script): HEXISTS / HLEN decide the field, then HINCRBY and EXPIRE. */
+    private const INCREMENT_CAPPED = <<<'LUA'
+local f = ARGV[1]
+if redis.call('HEXISTS', KEYS[1], f) == 0 and redis.call('HLEN', KEYS[1]) >= tonumber(ARGV[3]) then
+  f = ARGV[2]
+end
+redis.call('HINCRBY', KEYS[1], f, tonumber(ARGV[4]))
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[5]))
+return f
+LUA;
+
+    public function incrementCapped(string $key, string $field, string $overflowField, int $maxFields, int $amount, int $ttl): string
+    {
+        $result = $this->redis()->eval(self::INCREMENT_CAPPED, 1, $key, $field, $overflowField, $maxFields, $amount, $ttl);
+
+        return is_string($result) ? $result : $field;
+    }
+
     public function hash(string $key): array
     {
         $value = $this->redis()->hGetAll($key);

@@ -11,9 +11,14 @@ on-call channel, and fix the runbook afterwards (PR to this folder).
 |---|---|
 | **[ALERTS.md](ALERTS.md)** | An alert mail or an alert-opened incident arrived: one playbook per alert (meaning, check, do, escalate) |
 | **[INCIDENT-RESPONSE.md](INCIDENT-RESPONSE.md)** | Running an incident: severities, roles, super-admin workflow, roll back vs fix forward, review template |
+| **[SECURITY-INCIDENT.md](SECURITY-INCIDENT.md)** | Security incidents (Phase 9d, skeleton): leaks, cross-tenant exposure, broken audit chain, secret rotation, vulnerability reports, change log |
 | **[DEPLOY.md](DEPLOY.md)** | Releasing a tag to production (45 min) |
 | **[ROLLBACK.md](ROLLBACK.md)** | A release, migration, RLS or config change went wrong (decision table) |
 | **[BACKUP-RESTORE.md](BACKUP-RESTORE.md)** | Backups setup and daily check, **full PITR restore (< 1 h)**, monthly restore drill, one merchant's rows, Redis or media lost |
+| [READ-REPLICA.md](READ-REPLICA.md) | Phase 9c read replica: setup, lag, standby down, dead or lost slot and rebuild, after a PITR restore |
+| [AUDIT-PARTITIONS.md](AUDIT-PARTITIONS.md) | Phase 9c `audit_logs` partitions: the migration window, months ahead, rows in the default partition (reviewed fix) |
+| [STOREFRONT-CACHE.md](STOREFRONT-CACHE.md) | Phase 9c storefront cache Redis: sizing, evictions, safe flushing, why it is never the queue Redis |
+| [LOAD-TEST.md](LOAD-TEST.md) | Phase 9c load test: the local `loadtest` stack, and the staging acceptance run (not possible until staging exists) |
 | [RUNBOOK.md](RUNBOOK.md) | Reference by phase: processes, env vars, DB roles/RLS, scheduler, Cloudflare, billing, super admin, observability (§13), backups (§14) |
 
 ## 2. On-call quick start (first 5 minutes)

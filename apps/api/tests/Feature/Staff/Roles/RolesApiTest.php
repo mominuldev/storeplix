@@ -162,7 +162,7 @@ class RolesApiTest extends TestCase
         $this->assertSame(['shipments.manage', 'shipments.cancel'], $res->json('data.permissions'));
         $this->assertSame([
             'name' => ['from' => 'Packer', 'to' => 'Packers'],
-            'description' => ['from' => null, 'to' => 'Warehouse'],
+            'description' => ['changed' => true], // S403: never the text
             'permissions' => ['added' => ['shipments.cancel'], 'removed' => ['orders.view']],
         ], $this->audit('role.updated')->meta['changes']);
 
@@ -209,7 +209,8 @@ class RolesApiTest extends TestCase
         $this->assertSame(['name' => 'Packer', 'reassigned_to' => ['id' => $target, 'name' => 'Senior packer'], 'members_moved' => 2, 'invitations_moved' => 1], $this->audit('role.deleted')->meta);
         $changes = $this->platformQuery(AuditLog::class)->where('action', 'staff.role_changed')->get();
         $this->assertCount(2, $changes);
-        $this->assertSame(['changes' => ['role' => ['from' => 'Packer', 'to' => 'Senior packer']], 'role_id' => ['from' => $role, 'to' => $target]], $changes[0]->meta);
+        $this->assertSame(['changes' => ['role' => ['from' => 'Packer', 'to' => 'Senior packer']], 'role_id' => ['from' => $role, 'to' => $target],
+            'diff' => ['role' => ['before' => 'Packer', 'after' => 'Senior packer'], 'role_id' => ['before' => $role, 'after' => $target]]], $changes[0]->meta);
 
         // members moved to a system role become that kind
         [, , $m3] = $this->memberWithRole($tenant, $target);

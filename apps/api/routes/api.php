@@ -407,6 +407,8 @@ Route::prefix('v1')->group(function (): void {
     // Phase 8.9d part B (PHASE-8-9D-CONTRACT §10–§11): AI generations, AI credits (merchant + admin) and the signed AI photo
     // download (own groups).
     require __DIR__.'/ai.php';
+    // Phase 9d part A (PHASE-9D-CONTRACT §2.5, §5.1): CSP violation report intake (SPAs public, storefront keyed).
+    require __DIR__.'/security.php';
 
     // --- Public storefront API (server-to-server; tenant from validated X-Storefront-Host) ---
     Route::prefix('storefront')->middleware(['storefront', 'throttle:storefront'])->group(function (): void {
@@ -539,4 +541,5 @@ Route::prefix('v1')->group(function (): void {
     require __DIR__.'/admin-help.php'; // Phase 8.9c help content
     require __DIR__.'/admin-support.php'; // Phase 8.9c support queue
     require __DIR__.'/admin-observability.php'; // Phase 9a integration health + incidents
+    require __DIR__.'/admin-security.php'; // Phase 9d-B security page, audit chain, audit-log export
 });

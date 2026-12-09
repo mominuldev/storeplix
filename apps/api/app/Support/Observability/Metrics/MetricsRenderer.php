@@ -8,8 +8,14 @@ use App\Domain\Backups\BackupHealth;
 use App\Domain\Observability\Alerts\AlertRules;
 use App\Domain\Observability\Health\ComponentCatalog;
 use App\Domain\Observability\Health\HealthState;
+use App\Domain\Observability\ObservabilityDb;
+use App\Domain\Security\AuditChain\AuditChainStatus;
+use App\Domain\Security\AuditChain\AuditVerifications;
+use App\Domain\Tenancy\Database\AuditPartitions;
+use App\Domain\Tenancy\Support\ReplicaDb;
 use App\Support\Observability\Keys;
 use App\Support\Observability\Store\ObservabilityStore;
+use Illuminate\Support\Facades\Cache;
 use Throwable;
 
 /**
@@ -31,6 +37,8 @@ final class MetricsRenderer
         $this->counter($out, MetricsRegistry::FAILED_JOBS, 'Queue jobs that failed for good, by queue.');
         $this->counter($out, MetricsRegistry::PROVIDER_CALLS, 'Outbound provider calls by provider and outcome (ok, error, timeout).');
         $this->histogram($out, MetricsRegistry::PROVIDER_DURATION, 'Outbound provider call duration in seconds.', Histogram::PROVIDER_BUCKETS);
+        $this->counter($out, MetricsRegistry::CSP_REPORTS, 'CSP violation reports counted, by app and disposition (PHASE-9D §2.5).');
+        $this->counter($out, MetricsRegistry::CSP_REPORTS_DROPPED, 'CSP violation reports not counted, by reason.');
         $this->gauges($out);
         $this->family($out, 'build_info', 'gauge', 'Build information.', [
             [['version' => (string) config('storeplix.version'), 'release' => (string) config('observability.release', 'dev')], 1],
@@ -128,6 +136,79 @@ final class MetricsRenderer
         $this->family($out, 'alert_rule_firing', 'gauge', 'In-app alert rules currently firing, by rule and component.', $firing);
 
         $this->backupGauges($out);
+        $this->replicaMetrics($out);
+        $this->auditPartitionGauges($out);
+        $this->auditChainGauges($out);
+    }
+
+    /**
+     * PHASE-9D §4.5 / P9D-23 (S405): `audit_chain_last_verify_ok` (0/1 from the newest finished — passed or failed —
+     * verification; absent until one exists; an `error` run never sets 0), its timestamp, unsealed rows (capped) and the
+     * oldest unsealed row's age (0 when none). Facts cached 60 s.
+     *
+     * @param  list<string>  $out
+     */
+    private function auditChainGauges(array &$out): void
+    {
+        try {
+            $last = AuditVerifications::lastFinished();
+            $facts = AuditChainStatus::facts();
+        } catch (Throwable) {
+            return;
+        }
+        $this->family($out, 'audit_chain_last_verify_ok', 'gauge', '1 when the newest finished audit chain verification passed, 0 when it failed.',
+            $last !== null ? [[[], $last->status === 'passed' ? 1.0 : 0.0]] : []);
+        $finished = $last?->getAttribute('finished_at');
+        $this->family($out, 'audit_chain_last_verify_timestamp_seconds', 'gauge', 'Unix time the newest finished audit chain verification ended.',
+            $finished instanceof \DateTimeInterface ? [[[], (float) $finished->getTimestamp()]] : []);
+        $this->family($out, 'audit_unsealed_rows', 'gauge', 'Audit rows not yet sealed into a chain (counted up to '.(int) config('audit.chain.unsealed_cap', 10000).').', [[[], (float) $facts['unsealed']]]);
+        $this->family($out, 'audit_oldest_unsealed_seconds', 'gauge', 'Age of the oldest unsealed audit row (0 when none).', [[[], (float) ($facts['oldest_seconds'] ?? 0)]]);
+    }
+
+    /**
+     * PHASE-9C §2.3: only when a replica is configured. `up` 0/1, `lag_seconds` absent when unknown, and the fallback
+     * counter by fixed reason. The verdict is cached (≤ 5 s healthy, 30 s after a failure) and a probe has a 2 s connect
+     * timeout, so a dead replica never fails or hangs a scrape.
+     *
+     * @param  list<string>  $out
+     */
+    private function replicaMetrics(array &$out): void
+    {
+        try {
+            $replica = app(ReplicaDb::class);
+            $status = $replica->status();
+        } catch (Throwable) {
+            $status = ['up' => false, 'lag' => null];
+            $replica = null;
+        }
+        if ($status === null) {
+            return;
+        }
+        $this->family($out, 'db_replica_up', 'gauge', '1 when the read replica is reachable, a standby and within the lag limit.', [[[], $status['up'] ? 1.0 : 0.0]]);
+        $this->family($out, 'db_replica_lag_seconds', 'gauge', 'Replica replay lag in seconds (absent when unknown).',
+            $status['lag'] !== null ? [[[], round((float) $status['lag'], 3)]] : []);
+        $this->counter($out, MetricsRegistry::REPLICA_FALLBACKS, 'Replica-eligible reads served by the primary, by reason.');
+    }
+
+    /**
+     * PHASE-9C §3.2: audit_logs partition gauges (Postgres, after the partitioning migration; absent on sqlite). Read
+     * through the owner's definer function on the platform connection; the default partition is counted up to a cap.
+     * Cached 60 s.
+     *
+     * @param  list<string>  $out
+     */
+    private function auditPartitionGauges(array &$out): void
+    {
+        try {
+            $status = Cache::remember('sp:audit-partitions:status', 60, fn () => AuditPartitions::status(ObservabilityDb::connection()) ?? false);
+        } catch (Throwable) {
+            $status = false;
+        }
+        if (! is_array($status)) {
+            return;
+        }
+        $this->family($out, 'audit_partition_months_ahead', 'gauge', 'Whole months after the current one with an audit_logs partition.', [[[], (float) $status['months_ahead']]]);
+        $this->family($out, 'audit_default_partition_rows', 'gauge', 'Rows in audit_logs_default (counted up to '.AuditPartitions::DEFAULT_ROWS_CAP.').', [[[], (float) $status['default_rows']]]);
     }
 
     /**

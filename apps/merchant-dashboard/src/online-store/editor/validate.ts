@@ -1,27 +1,11 @@
 import type { ThemeConfig } from '@storeplix/types';
-import Ajv2020, { type ErrorObject, type ValidateFunction } from 'ajv/dist/2020';
-import modernCommerceSchema from '@storeplix/themes/modern-commerce/schema.v1.json';
+import type { ErrorObject } from 'ajv/dist/2020';
+import validators from 'virtual:theme-validators';
 import { getThemeDefinition } from '../theme-package';
 
-/** JSON Schema (draft 2020-12) per theme code; imported only here so it stays in the editor chunk. */
-const schemas: Record<string, object> = { 'modern-commerce': modernCommerceSchema };
-
-// Client-side JSON Schema check (contract P3-5) with the same schema Laravel uses. Loaded only by the editor
-// route (React.lazy), so ajv stays out of the main bundle.
-
-const cache = new Map<string, ValidateFunction>();
-const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
-
-function compile(code: string): ValidateFunction | null {
-  if (cache.has(code)) return cache.get(code)!;
-  const schema = schemas[code];
-  if (!schema) return null;
-  const ajv = new Ajv2020({ allErrors: true, strict: false, allowUnionTypes: true, strictTypes: false });
-  ajv.addFormat('date-time', ISO_DATE_TIME);
-  const fn = ajv.compile(schema);
-  cache.set(code, fn);
-  return fn;
-}
+// Client-side JSON Schema check (contract P3-5) with the same schema Laravel uses. The validators are compiled by ajv at
+// build time (vite.config.ts `themeValidators`, PHASE-9D §2.2: no `new Function` under `script-src 'self'`) and are
+// imported only by the editor route (React.lazy), so they stay out of the main bundle.
 
 /** `/sections/0/settings/heading` → `config.sections.0.settings.heading` (the API's dot-path convention). */
 export function toDotPath(instancePath: string, error?: ErrorObject): string {
@@ -48,7 +32,7 @@ const friendly = (e: ErrorObject): string => {
 
 /** Validates a config; returns `{}` when valid, else `{ "config.sections.0.settings.heading": ["…"] }`. */
 export function validateThemeConfig(config: ThemeConfig): Record<string, string[]> {
-  const fn = compile(config.theme);
+  const fn = Object.hasOwn(validators, config.theme) ? validators[config.theme] : undefined;
   if (!fn) return { 'config.theme': ['This theme isn’t supported.'] };
   const out: Record<string, string[]> = {};
   const size = new TextEncoder().encode(JSON.stringify(config)).length;

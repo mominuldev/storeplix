@@ -1,0 +1,18 @@
+# Phase 9d (PHASE-9D-CONTRACT §3, P9D-8, S394): the ONLY place a dependency advisory may be excepted from the CI gate
+# (`deps-audit`: High/Critical in production dependencies, Critical in dev dependencies). Read by
+# .github/security/dependency-audit.py in `ci.yml` and `security-scheduled.yml`; copied into `dependency-audit.json`
+# (`exceptions[]`), where the Security page shows it as "ignored" until it expires. Edited by pull request only.
+#
+# Format (a strict YAML subset, parsed without a YAML library — one entry = five `key: value` lines, values on one line,
+# optionally in double quotes; no other keys, no nesting, no anchors):
+#
+#   exceptions:
+#     - advisory_id: GHSA-xxxx-xxxx-xxxx   # as reported: GHSA id (pnpm) or the composer advisory id (PKSA-…) / CVE
+#       package: vendor/name               # composer name or npm package name, exactly as reported
+#       reason: "Not reachable: we never call X with user input; upstream fix pending (link)"   # >= 20 chars
+#       owner: github-login                 # who removes it again
+#       expires_on: 2026-12-31              # ISO date (UTC), today <= expires_on <= today + 30 days; past = CI failure
+#
+# Rules: one entry per (advisory_id, package); an exception that no longer matches any advisory is reported (remove it).
+# Record each new exception in docs/deployment/SECURITY-INCIDENT.md "Change log".
+exceptions: []

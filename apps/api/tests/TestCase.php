@@ -121,7 +121,8 @@ abstract class TestCase extends BaseTestCase
 
         self::$rlsPlans ??= $db->table('plans')->orderBy('id')->get()->map(fn ($row) => (array) $row)->all();
         self::$rlsTruncateTables ??= array_map(fn ($r) => '"'.$r->tablename.'"', $db->select(
-            "SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename <> 'migrations'"
+            // audit_chain_settings: the migration's single cutover row (PHASE-9D §4.1), like `migrations`.
+            "SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename NOT IN ('migrations', 'audit_chain_settings')"
         ));
 
         if (self::$rlsTruncateTables !== []) {

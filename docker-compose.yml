@@ -227,6 +227,19 @@ x-api-env: &api-env
   # shared with the backup host (postgres-pitr / backup-reporter below). Empty → those routes answer 404.
   # BACKUPS_MONITORED is deliberately not mapped here (set it in apps/api/.env to demo the Backups card).
   BACKUP_REPORT_TOKEN: ${BACKUP_REPORT_TOKEN:-}
+  # Phase 9d (PHASE-9D §5.3). CSP per surface (off | report-only | enforce): the API only REPORTS these modes (Security
+  # page); the storefront (below) and the production SPA nginx (infrastructure/nginx/production) apply them, so every
+  # environment sets them once for all three. Locally the SPAs run on Vite (dev policy in conf.d/spa.conf).
+  CSP_MODE_STOREFRONT: ${CSP_MODE_STOREFRONT:-report-only}
+  CSP_MODE_MERCHANT: ${CSP_MODE_MERCHANT:-enforce}
+  CSP_MODE_ADMIN: ${CSP_MODE_ADMIN:-enforce}
+  CSP_REPORT_SAMPLE_RATE: ${CSP_REPORT_SAMPLE_RATE:-0.1}
+  HSTS_ENABLED: ${HSTS_ENABLED:-false}         # never true locally (no HTTPS; *.localhost never gets HSTS)
+  PENTEST_TOOLS_ENABLED: ${PENTEST_TOOLS_ENABLED:-false}
+  # Empty token = no dependency-audit pull ("No dependency audit yet"). Fine-grained, actions:read on this repo only.
+  GITHUB_AUDIT_TOKEN: ${GITHUB_AUDIT_TOKEN:-}
+  GITHUB_AUDIT_REPOSITORY: ${GITHUB_AUDIT_REPOSITORY:-}
+  AUDIT_CHAIN_ENABLED: ${AUDIT_CHAIN_ENABLED:-true}   # 9d-B; false = sealer/verifier no-op (emergencies only)
   OBSERVABILITY_API_READY_URL: ${OBSERVABILITY_API_READY_URL:-http://nginx:8000/api/v1/health/ready}
   OBSERVABILITY_STOREFRONT_HEALTH_URL: ${OBSERVABILITY_STOREFRONT_HEALTH_URL:-http://storefront:3010/api/health}
   OBSERVABILITY_MERCHANT_DASHBOARD_URL: ${OBSERVABILITY_MERCHANT_DASHBOARD_URL:-http://merchant-dashboard:5183/}
@@ -312,6 +325,126 @@ x-backup-repo-env: &backup-repo-env
   BACKUP_REPORT_TOKEN: ${BACKUP_REPORT_TOKEN:-}
   BACKUP_REPORTER_NAME: ${BACKUP_REPORTER_NAME:-postgres-pitr}
   TZ: UTC
+
+# Phase 9c `storefront-cache` + `loadtest` profiles: one definition for both cache instances (infrastructure/redis-cache).
+x-redis-cache: &redis-cache
+  image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+  entrypoint: ["/etc/storeplix/redis-cache/start.sh"]
+  volumes:
+    - ./infrastructure/redis-cache:/etc/storeplix/redis-cache:ro
+  # No persistence: the image's VOLUME /data gets a tiny tmpfs instead of an anonymous volume.
+  tmpfs:
+    - /data:size=1m
+  healthcheck:
+    # As the app user: proves the storefront credentials work, not only that the port is open.
+    test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_CACHE_PASSWORD}\" redis-cli --no-auth-warning --user storefront ping | grep -qx PONG"]
+    interval: 5s
+    timeout: 3s
+    retries: 20
+  restart: unless-stopped
+
+# Phase 9c `loadtest` profile (services at the end of this file, PHASE-9C-CONTRACT §5.3, docs/deployment/LOAD-TEST.md).
+# The API env starts from the dev one and then sets, LITERALLY, everything that could reach the outside or the dev data:
+# a root .env can't switch a load run to a real provider, the dev database or the dev Redis. DEV-ONLY defaults.
+x-load-api-env: &load-api-env
+  <<: *api-env
+  # Not `production`: the fake providers refuse to boot there. Not `local`: no dev-only shortcuts (dev_otp).
+  APP_ENV: staging
+  APP_DEBUG: "false"
+  APP_KEY: ${LOAD_APP_KEY:-base64:P2trMOEIZOjU+PUwTq1Eku5WzS2swe4JuHKrJI4sLoY=}
+  APP_URL: http://localhost:${LOAD_API_PORT:-8020}
+  LOG_LEVEL: ${LOAD_LOG_LEVEL:-info}
+  DB_HOST: postgres-load
+  DB_PORT: "5432"
+  DB_DATABASE: storeplix_load
+  DB_PASSWORD: ${LOAD_APP_DB_PASSWORD:-load-app-change-me}
+  DB_OWNER_PASSWORD: ${LOAD_OWNER_PASSWORD:-load-owner-change-me}
+  DB_ADMIN_PASSWORD: ${LOAD_ADMIN_PASSWORD:-load-admin-change-me}
+  TENANCY_RLS: "true"
+  REDIS_HOST: redis-load
+  MAIL_MAILER: log
+  PLATFORM_DOMAIN: storeplix.test
+  STOREFRONT_API_KEY: ${LOAD_STOREFRONT_API_KEY:-load-storefront-key-change-me}
+  MERCHANT_APP_URL: http://localhost:5183
+  MEDIA_URL: http://localhost:${LOAD_API_PORT:-8020}/storage
+  # One replica is enough: the tag markers live in the shared redis-cache-load, so both storefronts see the invalidation.
+  STOREFRONT_REVALIDATE_URL: http://storefront-load-a:3020/api/revalidate
+  REVALIDATE_SECRET: ${LOAD_REVALIDATE_SECRET:-load-revalidate-secret-change-me}
+  SMS_DRIVER: log
+  REVESMS_API_KEY: ""
+  REVESMS_SECRET_KEY: ""
+  REVESMS_CALLER_ID: ""
+  CORS_ALLOWED_ORIGINS: ""
+  # Production values (P9C-9): nothing in this profile raises or disables a rate limit.
+  THROTTLE_MERCHANT_BULK_PER_HOUR: "10"
+  DOCUMENTS_DRIVER: html
+  PAYMENTS_FAKE: "true"
+  COURIERS_FAKE: "true"
+  DOMAINS_FAKE: "true"
+  WEBHOOKS_OUT_FAKE: "true"
+  WEBHOOKS_OUT_ALLOW_HTTP: "false"
+  BILLING_FAKE: "true"
+  BILLING_BKASH_APP_KEY: ""
+  BILLING_BKASH_APP_SECRET: ""
+  BILLING_BKASH_USERNAME: ""
+  BILLING_BKASH_PASSWORD: ""
+  BILLING_SSLCOMMERZ_STORE_ID: ""
+  BILLING_SSLCOMMERZ_STORE_PASSWD: ""
+  CAMPAIGN_MAILER: log
+  CAMPAIGNS_DEV_SINK: "false"
+  CLOUDFLARE_API_TOKEN: ""
+  CLOUDFLARE_ZONE_ID: ""
+  PUBLIC_API_URL: http://localhost:${LOAD_API_PORT:-8020}
+  # API-side latency for the AC comes from the 9a histograms on nginx-load:8001 (PHASE-9C §5.2).
+  METRICS_TOKEN: ${LOAD_METRICS_TOKEN:-load-metrics-token-change-me-0123456789}
+  BACKUP_REPORT_TOKEN: ""
+  OBSERVABILITY_API_READY_URL: http://nginx-load:8000/api/v1/health/ready
+  OBSERVABILITY_STOREFRONT_HEALTH_URL: http://storefront-load-a:3020/api/health
+  OBSERVABILITY_PROMETHEUS_URL: ""
+  SENTRY_LARAVEL_DSN: ""
+  SENTRY_ENVIRONMENT: loadtest
+  # PHASE-9C §5.1: load:seed / load:clean refuse to run without it (and always in production).
+  LOAD_TOOLS_ENABLED: "true"
+  # The replica is not part of the load stack (P9C-2: empty = every read on the primary).
+  DB_REPLICA_HOST: ""
+  PHP_FPM_MAX_CHILDREN: ${LOAD_PHP_FPM_MAX_CHILDREN:-12}
+
+x-load-api: &load-api
+  build:
+    context: ./apps/api
+    dockerfile: Dockerfile
+    target: app   # php-fpm, code baked in (no bind mount), APP_DEBUG off
+  image: storeplix-api:load
+  environment: *load-api-env
+  volumes:
+    - load_api_storage:/var/www/html/storage/app/public
+    - ./infrastructure/loadtest/php-fpm-load.conf:/usr/local/etc/php-fpm.d/zz-storeplix-load.conf:ro
+    - ./infrastructure/loadtest/php-load.ini:/usr/local/etc/php/conf.d/zz-storeplix-load.ini:ro
+
+x-load-node-env: &load-node-env
+  NODE_ENV: production
+  NEXT_TELEMETRY_DISABLED: "1"
+  STOREFRONT_API_URL: http://nginx-load:8000
+  # k6 plays the trusted edge proxy here: it sends Host and a synthetic X-Forwarded-For from 198.18.0.0/15, so the
+  # API's per-IP and per-host limits see many shoppers, as behind the production load balancer (PHASE-9C §5.2).
+  TRUSTED_PROXY: "true"
+  REVALIDATE_SECRET: ${LOAD_REVALIDATE_SECRET:-load-revalidate-secret-change-me}
+  STOREFRONT_API_KEY: ${LOAD_STOREFRONT_API_KEY:-load-storefront-key-change-me}
+  STOREFRONT_MEDIA_ORIGINS: http://localhost:${LOAD_API_PORT:-8020}
+  STOREFRONT_EDITOR_ORIGINS: ""
+  PLATFORM_DOMAIN: storeplix.test
+  SENTRY_DSN: ""
+  NEXT_PUBLIC_SENTRY_DSN: ""
+  SENTRY_ENVIRONMENT: loadtest
+  NEXT_PUBLIC_APP_RELEASE: ${LOAD_BUILD_ID:-load}
+  # PHASE-9C §4: the shared ISR / data cache (P9C-6). Both replicas run the same build, so they share its build id.
+  STOREFRONT_CACHE_REDIS_URL: redis://storefront:${LOAD_CACHE_PASSWORD:-load-storefront-cache-change-me}@redis-cache-load:6379/0
+  STOREFRONT_CACHE_MAX_TTL: ${STOREFRONT_CACHE_MAX_TTL:-86400}
+
+# node:24.22.3-alpine pinned by digest (pushed 2026-11-11, >= 14 days before 2026-11-29).
+x-load-node: &load-node
+  image: node:24.22.3-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
+  environment: *load-node-env
 
 services:
   postgres:
@@ -701,6 +834,10 @@ services:
       NEXT_PUBLIC_SENTRY_DSN: ${STOREFRONT_SENTRY_DSN:-}
       SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-local}
       NEXT_PUBLIC_APP_RELEASE: ${GIT_SHA:-dev}
+      # Phase 9d (PHASE-9D §2.1, §2.6, §5.3): same values as the API reports (x-api-env above).
+      CSP_MODE_STOREFRONT: ${CSP_MODE_STOREFRONT:-report-only}
+      CSP_REPORT_SAMPLE_RATE: ${CSP_REPORT_SAMPLE_RATE:-0.1}
+      HSTS_ENABLED: ${HSTS_ENABLED:-false}
     ports:
       - "${STOREFRONT_PORT:-3010}:3010"
     healthcheck:
@@ -1095,6 +1232,383 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # ---------------------------------------------------------------------------------------------------------------
+  # Phase 9c replica profile (PHASE-9C-CONTRACT §2.4, ADR 0033, docs/deployment/READ-REPLICA.md). Every service below
+  # has `profiles: ["replica"]`, so `docker compose up` without `--profile replica` never starts them.
+  #   docker compose -p storeplix-replica --profile replica up -d --wait postgres-replica-primary postgres-replica
+  #   postgres-replica-primary (OWN volume pgdata_replica_primary) ... 127.0.0.1:5434
+  #   postgres-replica (streaming standby, volume pgdata_replica) ..... 127.0.0.1:5435
+  # Why a primary of its own: streaming from the dev `postgres` would need a replication role, a slot and new pg_hba
+  # rules on the dev database, and a restart of it (its pg_hba has no replication rule for the network). The dev
+  # `postgres` service and its `pgdata` volume are never used or changed by this profile.
+  # Both use the postgres:16.15-alpine3.24 digest of infrastructure/docker/postgres-backup/Dockerfile (pushed
+  # 2026-11-06): a standby must run the primary's major version. Bump both together.
+  # ---------------------------------------------------------------------------------------------------------------
+
+  # Primary: wal_level=replica, a physical slot capped by max_slot_wal_keep_size (a dead standby must not fill the
+  # disk), pg_hba from infrastructure/replica/pg_hba.conf (SCRAM only, replication only from the compose network).
+  # Roles: 01-roles.sql (same app roles as the dev database) + replication.sql (storeplix_replicator + the slot).
+  postgres-replica-primary:
+    image: postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+    profiles: ["replica"]
+    command:
+      - postgres
+      - -c
+      - hba_file=/etc/storeplix/replica/pg_hba.conf
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=5
+      - -c
+      - max_replication_slots=5
+      - -c
+      - max_slot_wal_keep_size=${REPLICA_MAX_SLOT_WAL_KEEP_SIZE:-1GB}
+      - -c
+      - wal_keep_size=0
+      - -c
+      - wal_sender_timeout=30s
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-storeplix}
+      POSTGRES_USER: ${POSTGRES_USER:-storeplix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-storeplix}
+      STOREPLIX_OWNER_PASSWORD: ${STOREPLIX_OWNER_PASSWORD:-storeplix_owner}
+      STOREPLIX_APP_PASSWORD: ${STOREPLIX_APP_PASSWORD:-storeplix_app}
+      STOREPLIX_ADMIN_PASSWORD: ${STOREPLIX_ADMIN_PASSWORD:-storeplix_admin}
+      # Read by replication.sql (psql \getenv), never passed with -v. DEV-ONLY default.
+      STOREPLIX_REPLICATION_PASSWORD: ${STOREPLIX_REPLICATION_PASSWORD:-dev-replication-change-me}
+      STOREPLIX_REPLICATION_SLOT: ${STOREPLIX_REPLICATION_SLOT:-storeplix_replica_1}
+    ports:
+      - "127.0.0.1:${POSTGRES_REPLICA_PRIMARY_PORT:-5434}:5432"
+    volumes:
+      - pgdata_replica_primary:/var/lib/postgresql/data
+      - ./infrastructure/docker/postgres/initdb/01-roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+      - ./infrastructure/replica/replication.sql:/docker-entrypoint-initdb.d/02-replication.sql:ro
+      - ./infrastructure/replica:/etc/storeplix/replica:ro
+    networks: [replica]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # Standby: first start on an empty volume = pg_basebackup -R through the slot (standby-entrypoint.sh); later starts
+  # only start it. It refuses a data directory without standby.signal (a promoted copy). The health check fails when
+  # the standby is not streaming, has not heard from the primary for 20 s, or replay is paused or > 60 s behind:
+  # `pg_isready` alone would call a standby that silently stopped streaming healthy.
+  postgres-replica:
+    image: postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+    profiles: ["replica"]
+    entrypoint: ["/etc/storeplix/replica/standby-entrypoint.sh"]
+    command:
+      - postgres
+      - -c
+      - hba_file=/etc/storeplix/replica/pg_hba.conf
+      - -c
+      - hot_standby=on
+      # Long API reads are not cancelled by vacuum on the primary; the cost is some bloat while they run.
+      - -c
+      - hot_standby_feedback=on
+      - -c
+      - max_standby_streaming_delay=30s
+      # Silence from the primary for 5 s makes the standby ask for a reply, so an idle primary is not "no contact".
+      - -c
+      - wal_receiver_timeout=10s
+      - -c
+      - wal_receiver_status_interval=5s
+      - -c
+      - wal_retrieve_retry_interval=2s
+    environment:
+      # A subdirectory of the volume, so an interrupted base backup (<PGDATA>.partial) is thrown away, never started.
+      PGDATA: /var/lib/postgresql/data/pgdata
+      # The cluster's superuser (copied from the primary by the base backup); only the health check uses it.
+      POSTGRES_DB: ${POSTGRES_DB:-storeplix}
+      POSTGRES_USER: ${POSTGRES_USER:-storeplix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-storeplix}
+      REPLICA_PRIMARY_HOST: postgres-replica-primary
+      REPLICA_PRIMARY_PORT: "5432"
+      REPLICA_NAME: storeplix_replica_1
+      REPLICA_HEALTH_MAX_LAG_SECONDS: ${REPLICA_HEALTH_MAX_LAG_SECONDS:-60}
+      # Only for infrastructure/replica/tests/replica-check.sh (the API's lag probe logs in as storeplix_admin).
+      STOREPLIX_ADMIN_PASSWORD: ${STOREPLIX_ADMIN_PASSWORD:-storeplix_admin}
+      # Written to a 0600 password file at start (never on a command line or in postgresql.auto.conf).
+      STOREPLIX_REPLICATION_PASSWORD: ${STOREPLIX_REPLICATION_PASSWORD:-dev-replication-change-me}
+      STOREPLIX_REPLICATION_SLOT: ${STOREPLIX_REPLICATION_SLOT:-storeplix_replica_1}
+    ports:
+      - "127.0.0.1:${POSTGRES_REPLICA_PORT:-5435}:5432"
+    volumes:
+      - pgdata_replica:/var/lib/postgresql/data
+      - ./infrastructure/replica:/etc/storeplix/replica:ro
+    networks: [replica]
+    depends_on:
+      postgres-replica-primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/etc/storeplix/replica/standby-health.sh"]
+      interval: 10s
+      timeout: 8s
+      retries: 3
+      start_period: 120s
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Phase 9c storefront-cache profile (PHASE-9C-CONTRACT §4.2, P9C-6/P9C-7, docs/deployment/STOREFRONT-CACHE.md).
+  # `redis-cache` (127.0.0.1:6380) is the shared ISR / data cache of the storefront replicas: maxmemory (256 MB dev),
+  # volatile-lru, no RDB, no AOF. ACL (infrastructure/redis-cache/start.sh): `default` off; user `storefront` = keys
+  # spsf:* only, no @dangerous/@admin commands; user `ops` for operators. Passwords from env, written to a 0600 file,
+  # never an argument. It is NEVER the queue/session `redis` (noeviction, AOF). The loadtest profile has its own
+  # instance (`redis-cache-load`, below), so a load run never shares, evicts or flushes this one.
+  # Dev storefront against it: -f infrastructure/redis-cache/compose.dev-storefront.yml (STOREFRONT-CACHE.md §5).
+  # redis:7.4.12-alpine pinned by digest (pushed 2026-11-12, >= 14 days before 2026-11-29).
+  # ---------------------------------------------------------------------------------------------------------------
+  redis-cache:
+    <<: *redis-cache
+    profiles: ["storefront-cache"]
+    environment:
+      REDIS_CACHE_PASSWORD: ${REDIS_CACHE_PASSWORD:-dev-storefront-cache-change-me}
+      REDIS_CACHE_OPS_PASSWORD: ${REDIS_CACHE_OPS_PASSWORD:-dev-storefront-cache-ops-change-me}
+      REDIS_CACHE_MAXMEMORY: ${REDIS_CACHE_MAXMEMORY:-256mb}
+    ports:
+      - "127.0.0.1:${REDIS_CACHE_PORT:-6380}:6379"
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Phase 9c loadtest profile (PHASE-9C-CONTRACT §5.3, P9C-9..11, docs/deployment/LOAD-TEST.md). Run it as a project
+  # of its own, through the wrapper (it names the services, so the dev stack is never started or recreated):
+  #   infrastructure/loadtest/load-stack.sh up       # build + start; migrations run, NOTHING is seeded
+  #   infrastructure/loadtest/load-stack.sh seed     # explicit: php artisan load:seed --shops=20 --products=50
+  #   infrastructure/loadtest/load-stack.sh run smoke.js
+  # Isolation: own Postgres (pgdata_load), own Redis (redisdata_load), own storefront build volume; nothing of the dev
+  # stack is mounted except read-only sources. API, workers, databases and k6 sit on the INTERNAL network `load`
+  # (no route out); every provider is fake or log, set literally here (a root .env can't switch one to real).
+  # Rate limits are the code's production values: nothing here raises or disables them (P9C-9).
+  #   nginx-load (API, php-fpm behind nginx) ... 127.0.0.1:8020      storefront-load-a ... 127.0.0.1:3020
+  #   storefront-load-b ......................... 127.0.0.1:3021      redis-cache-load .... internal only
+  # A laptop run is a baseline only; 9.3 closes on production-like staging (P9C-11, LOAD-TEST.md §4).
+  # ---------------------------------------------------------------------------------------------------------------
+
+  postgres-load:
+    image: postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+    profiles: ["loadtest"]
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=150", "-c", "password_encryption=scram-sha-256"]
+    environment:
+      POSTGRES_DB: storeplix_load
+      POSTGRES_USER: storeplix
+      POSTGRES_PASSWORD: ${LOAD_POSTGRES_PASSWORD:-load-postgres-change-me}
+      STOREPLIX_OWNER_PASSWORD: ${LOAD_OWNER_PASSWORD:-load-owner-change-me}
+      STOREPLIX_APP_PASSWORD: ${LOAD_APP_DB_PASSWORD:-load-app-change-me}
+      STOREPLIX_ADMIN_PASSWORD: ${LOAD_ADMIN_PASSWORD:-load-admin-change-me}
+    volumes:
+      - pgdata_load:/var/lib/postgresql/data
+      - ./infrastructure/docker/postgres/initdb/01-roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+    networks: [load]
+    shm_size: 256m
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # Queues, sessions, cache and rate-limit counters, like the main `redis`: noeviction + AOF.
+  redis-load:
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    profiles: ["loadtest"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata_load:/data
+    networks: [load]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # The load stack's own ISR / data cache (same settings as `redis-cache`): never shared with the dev storefront, so a
+  # load run can't evict, flush or read its entries. Internal network only, no published port.
+  redis-cache-load:
+    <<: *redis-cache
+    profiles: ["loadtest"]
+    environment:
+      REDIS_CACHE_PASSWORD: ${LOAD_CACHE_PASSWORD:-load-storefront-cache-change-me}
+      REDIS_CACHE_OPS_PASSWORD: ${LOAD_CACHE_OPS_PASSWORD:-load-storefront-cache-ops-change-me}
+      REDIS_CACHE_MAXMEMORY: ${LOAD_CACHE_MAXMEMORY:-256mb}
+    networks: [load]
+
+  # One-shot: migrations as the schema owner (like a deploy). Seeding is NOT done here.
+  api-load-migrate:
+    <<: *load-api
+    profiles: ["loadtest"]
+    command: ["php", "artisan", "migrate", "--force", "--database=pgsql_owner"]
+    restart: "no"
+    networks: [load]
+    depends_on:
+      postgres-load:
+        condition: service_healthy
+      redis-load:
+        condition: service_healthy
+
+  # php-fpm (apps/api/Dockerfile target `app`: code baked in, no bind mount, APP_DEBUG off), pool size
+  # PHP_FPM_MAX_CHILDREN (infrastructure/loadtest/php-fpm-load.conf). Alias `api` on the load network, so nginx-load
+  # uses the unchanged infrastructure/nginx/conf.d/api.conf and metrics.conf (fastcgi_pass api:9000).
+  api-load:
+    <<: *load-api
+    profiles: ["loadtest"]
+    command:
+      - sh
+      - -c
+      - >-
+        if [ "$${LOAD_API_OPTIMIZE:-false}" = true ]; then php artisan optimize; fi && exec php-fpm
+    networks:
+      load:
+        aliases: [api]
+    depends_on:
+      api-load-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "php-fpm -t >/dev/null 2>&1 && php artisan --version >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    mem_limit: 1536m
+    restart: unless-stopped
+
+  # Order notifications, documents (html driver) and the other short queues, as in production (one worker here).
+  queue-load:
+    <<: *load-api
+    profiles: ["loadtest"]
+    command: ["php", "artisan", "queue:work", "redis", "--queue=notifications,default,media,documents,webhooks-out,tracking,sms", "--sleep=1", "--tries=3", "--max-time=3600"]
+    networks: [load]
+    depends_on:
+      api-load-migrate:
+        condition: service_completed_successfully
+    mem_limit: 512m
+    restart: unless-stopped
+
+  nginx-load:
+    image: nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    profiles: ["loadtest"]
+    ports:
+      - "127.0.0.1:${LOAD_API_PORT:-8020}:8000"   # API; :8001 (metrics) is reached only inside the load network
+    volumes:
+      - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infrastructure/nginx/conf.d/api.conf:/etc/nginx/conf.d/api.conf:ro
+      - ./infrastructure/nginx/conf.d/metrics.conf:/etc/nginx/conf.d/metrics.conf:ro
+      - ./infrastructure/nginx/conf.d/security-headers.conf:/etc/nginx/conf.d/security-headers.conf:ro   # Phase 9d ($sp_h_*)
+      # No copy of apps/api/public: every API path goes to php-fpm (which has the code); only media is static here.
+      - load_api_storage:/var/www/html/public/storage:ro
+    networks: [load, load-edge]
+    depends_on:
+      api-load:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  # One-shot: `next build` of the storefront into the load_sf_build volume (infrastructure/loadtest/storefront-build.sh).
+  # Sources come from a READ-ONLY repo mount; it needs the npm registry, so it is on load-edge, not on `load`.
+  storefront-load-build:
+    <<: *load-node
+    profiles: ["loadtest"]
+    command: ["/etc/storeplix/loadtest/storefront-build.sh"]
+    environment:
+      <<: *load-node-env
+      COREPACK_HOME: /corepack
+    volumes:
+      - ./:/src:ro
+      - ./infrastructure/loadtest:/etc/storeplix/loadtest:ro
+      - load_sf_build:/build
+      - load_pnpm_store:/pnpm-store
+      - load_corepack:/corepack
+    networks: [load-edge]
+    mem_limit: 3g
+    restart: "no"
+
+  storefront-load-a:
+    <<: *load-node
+    profiles: ["loadtest"]
+    command: ["/etc/storeplix/loadtest/storefront-start.sh", "3020"]
+    user: "1000:1000"   # `node`; the build volume is read-only for it anyway
+    volumes: &load-sf-run-volumes
+      - ./infrastructure/loadtest:/etc/storeplix/loadtest:ro
+      - load_sf_build:/build:ro
+    tmpfs:
+      - /build/src/apps/storefront/.next/cache:size=256m,uid=1000,gid=1000
+    ports:
+      - "127.0.0.1:${LOAD_STOREFRONT_A_PORT:-3020}:3020"
+    networks: [load, load-edge]
+    depends_on: &load-sf-depends
+      storefront-load-build:
+        condition: service_completed_successfully
+      nginx-load:
+        condition: service_healthy
+      redis-cache-load:
+        condition: service_healthy
+    healthcheck: &load-sf-health
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$${LOAD_STOREFRONT_PORT}/api/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    environment:
+      <<: *load-node-env
+      LOAD_STOREFRONT_PORT: "3020"
+    mem_limit: 768m
+    restart: unless-stopped
+
+  storefront-load-b:
+    <<: *load-node
+    profiles: ["loadtest"]
+    command: ["/etc/storeplix/loadtest/storefront-start.sh", "3021"]
+    user: "1000:1000"   # `node`; the build volume is read-only for it anyway
+    volumes: *load-sf-run-volumes
+    tmpfs:
+      - /build/src/apps/storefront/.next/cache:size=256m,uid=1000,gid=1000
+    ports:
+      - "127.0.0.1:${LOAD_STOREFRONT_B_PORT:-3021}:3021"
+    networks: [load, load-edge]
+    depends_on: *load-sf-depends
+    healthcheck: *load-sf-health
+    environment:
+      <<: *load-node-env
+      LOAD_STOREFRONT_PORT: "3021"
+    mem_limit: 768m
+    restart: unless-stopped
+
+  # k6, run on demand only (`load-stack.sh run <script>` / `docker compose run --rm k6 …`); never in CI except
+  # `k6 inspect`. THE pinned k6 of the project (CI reads this line): grafana/k6 2.4.0, pushed 2026-11-12.
+  # Usage reports to Grafana are off, and the `load` network has no route out anyway.
+  k6:
+    image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+    profiles: ["loadtest"]
+    working_dir: /scripts
+    command: ["inspect", "smoke.js"]
+    environment:
+      K6_NO_USAGE_REPORT: "true"
+      LOAD_STOREFRONT_URLS: http://storefront-load-a:3020,http://storefront-load-b:3021
+      LOAD_API_URL: http://nginx-load:8000
+      LOAD_METRICS_URL: http://nginx-load:8001
+      LOAD_ALLOWED_HOST: ${LOAD_ALLOWED_HOST:-}
+      LOAD_ENVIRONMENT: local
+      LOAD_SCALE: ${LOAD_SCALE:-1}
+      STOREFRONT_API_KEY: ${LOAD_STOREFRONT_API_KEY:-load-storefront-key-change-me}
+      METRICS_TOKEN: ${LOAD_METRICS_TOKEN:-load-metrics-token-change-me-0123456789}
+    volumes:
+      - ./tests/load:/scripts:ro
+      # Summaries (QA, git-ignored): no tokens, phone numbers or cookies (PHASE-9C §5.2).
+      - ./tests/load/results:/scripts/results
+    networks: [load]
+    restart: "no"
+
 volumes:
   pgdata:
   redisdata:
@@ -1115,3 +1629,23 @@ volumes:
   # Phase 9b backups profile (created only when the profile runs). Never the dev `pgdata`.
   pgdata_pitr:
   backup_s3_data:
+  # Phase 9c replica profile (created only when the profile runs). Never the dev `pgdata`.
+  pgdata_replica_primary:
+  pgdata_replica:
+  # Phase 9c loadtest profile (created only when the profile runs). Never a dev volume.
+  pgdata_load:
+  redisdata_load:
+  load_api_storage:
+  load_sf_build:
+  load_pnpm_store:
+  load_corepack:
+
+# Phase 9c. Networks used only by profile services (the default services stay on `default` only).
+networks:
+  # The replica pair (pg_hba `samenet` = this network).
+  replica:
+  # The load stack's back end: no route out of the host, so a load run can't reach a real provider or the internet.
+  load:
+    internal: true
+  # Only for published ports (nginx-load, both storefronts) and the storefront build's registry access.
+  load-edge:

@@ -1,0 +1,59 @@
+# Phase 9d-A (PHASE-9D-CONTRACT §3, P9D-9, S395): one-off full-history gitleaks scan, 2026-12-04, gitleaks v8.30.1 with
+# /.gitleaks.toml. Every finding below was triaged by INFRA and is NOT a live credential:
+#   - test fixtures: generated RSA keys under apps/api/tests/Fixtures/payments/nagad/, fake tokens/secrets/keys in Pest,
+#     Vitest and Playwright tests (apps/*/tests, src/__tests__, tests/e2e, tests/load), fake AWS key in
+#     infrastructure/backup/tests/lib-test.sh, a sample JWT in RedactionTest;
+#   - false positives: alert-rule key lists (AlertRules.php, packages/types), a Figma file key, doc examples, an empty
+#     BILLING_SSLCOMMERZ_STORE_PASSWD= in apps/api/.env.example (matched across lines), TOTP test secrets of e2e
+#     throwaway staff, SSLCommerz sandbox session fixtures.
+# Format: gitleaks fingerprints (commit:file:rule:line) — no secret values. Used with --gitleaks-ignore-path in CI
+# `secrets-scan`. Only findings in these exact commits are ignored; the same value in a new commit is reported again.
+# Never add a fingerprint for a real credential: rotate it (docs/deployment/SECURITY-INCIDENT.md §4).
+06e2dead14ee7b9458492618816ccd26a8a8805c:apps/api/tests/Feature/Developer/Webhooks/WebhookDeliveryTest.php:generic-api-key:42
+0808cd3a8ad55c02d1e6a2a0ba2546fe1ea0d593:apps/api/tests/Feature/Integrations/IntegrationRegistryApiTest.php:generic-api-key:218
+0808cd3a8ad55c02d1e6a2a0ba2546fe1ea0d593:apps/merchant-dashboard/src/__tests__/phase8-9d.test.tsx:generic-api-key:171
+0808cd3a8ad55c02d1e6a2a0ba2546fe1ea0d593:apps/storefront/tests/tracking-routes.test.ts:generic-api-key:141
+1160d2af3f77739d9acfa8f4dfa126f7a371800b:apps/api/tests/Feature/Marketing/CampaignsApiTest.php:generic-api-key:388
+14f8c788c436691b14bff77e6845a57c8c4d90e8:apps/api/tests/Feature/Security/CspReportIntakeTest.php:generic-api-key:79
+19260902d5aac25bdb2201e89dc0124dc89968ba:apps/super-admin/src/health/fixtures.ts:generic-api-key:84
+1d01df064250aa8078db5fdb5239922fb0d1318b:apps/merchant-dashboard/src/__tests__/phase8-9d-b.test.tsx:private-key:43
+21291e1056d0d67a1ea13a09f8e5be38b28bd3b4:tests/load/test/identity.test.mjs:generic-api-key:24
+22c20d3cf64f274f5e7780595b6c54a4af1d0007:apps/api/tests/Feature/Domains/DomainRoutingTest.php:generic-api-key:189
+22c20d3cf64f274f5e7780595b6c54a4af1d0007:apps/api/tests/Feature/Domains/DomainRoutingTest.php:generic-api-key:43
+22c20d3cf64f274f5e7780595b6c54a4af1d0007:apps/api/tests/Feature/Domains/DomainsRlsTest.php:generic-api-key:85
+2e8f327746b12172af2bc65dec2b764990102655:apps/api/tests/Feature/Security/AuditChainTest.php:generic-api-key:181
+2e8f327746b12172af2bc65dec2b764990102655:apps/api/tests/Feature/Security/AuditChainTest.php:generic-api-key:530
+3ec2a64f4196722298e7d8a70d724568ee07af92:tests/e2e/support/analytics.ts:generic-api-key:146
+3ec2a64f4196722298e7d8a70d724568ee07af92:tests/e2e/support/analytics.ts:generic-api-key:148
+4fd3c2f9200cf56c8bed8ec34d9c20fa969ca49d:tests/e2e/specs/phase9b-access.spec.ts:generic-api-key:16
+63e1ebe92155d35e86ebc40e94fa5cd58449ec60:apps/api/tests/Feature/Security/CspReportIntakeTest.php:generic-api-key:79
+6c0da7a5d9628eb7175f6f39f01e657dedd78ee9:tests/e2e/specs/phase2.auth-flows.spec.ts:generic-api-key:20
+6c7a15e126fe8db27c2170563b425d85445ef6af:apps/api/tests/Unit/Inbox/InboxAddressingTest.php:generic-api-key:44
+6c7a15e126fe8db27c2170563b425d85445ef6af:apps/api/tests/Unit/Inbox/InboxAddressingTest.php:generic-api-key:45
+6c7a15e126fe8db27c2170563b425d85445ef6af:apps/storefront/tests/inbox-helpers.test.ts:generic-api-key:138
+7a4458cd5e91f630e0f8fea58e74d579ea6a2dc0:docs/design/FIGMA-INDEX.md:generic-api-key:4
+7ad4a05ac0f6caa52419d3e108a630532f48f0fc:apps/api/tests/Feature/Couriers/CourierDriversTest.php:generic-api-key:487
+7ad4a05ac0f6caa52419d3e108a630532f48f0fc:apps/api/tests/Feature/Couriers/CourierDriversTest.php:generic-api-key:64
+7ad4a05ac0f6caa52419d3e108a630532f48f0fc:apps/api/tests/Fixtures/payments/sslcommerz/session.json:generic-api-key:15
+7ad4a05ac0f6caa52419d3e108a630532f48f0fc:apps/api/tests/Fixtures/payments/sslcommerz/session.json:generic-api-key:6
+7ad4a05ac0f6caa52419d3e108a630532f48f0fc:apps/merchant-dashboard/src/__tests__/couriers.screens.test.tsx:generic-api-key:66
+7ad4a05ac0f6caa52419d3e108a630532f48f0fc:apps/merchant-dashboard/src/__tests__/phase5b2.screens.test.tsx:generic-api-key:81
+7ad4a05ac0f6caa52419d3e108a630532f48f0fc:apps/storefront/tests/payments.test.ts:generic-api-key:251
+7ad4a05ac0f6caa52419d3e108a630532f48f0fc:docs/api/API-CONVENTIONS.md:generic-api-key:181
+7ad4a05ac0f6caa52419d3e108a630532f48f0fc:docs/reviews/phase-5b-3-qa.md:generic-api-key:39
+88861ef59f94c53ee051b5a89b29c9731729561e:apps/api/app/Domain/Observability/Alerts/AlertRules.php:generic-api-key:24
+9272853a2ccd8a1f3cc07418447df755f65040bd:apps/merchant-dashboard/src/__tests__/phase8-4.test.tsx:generic-api-key:111
+9272853a2ccd8a1f3cc07418447df755f65040bd:apps/merchant-dashboard/src/__tests__/phase8-4.test.tsx:generic-api-key:196
+a7c808515c9e3ef2f139b51f2cfe0345e35eb8bf:apps/api/tests/Feature/Sms/Platform/PlatformSmsFixtures.php:generic-api-key:39
+b277183e44c123fa82a5c25bf978da5026d0062a:packages/types/src/index.ts:generic-api-key:5866
+bff25d980ccf107b02d9ad5518313d2cc7509567:apps/api/tests/Fixtures/payments/nagad/merchant_private.pem:private-key:1
+bff25d980ccf107b02d9ad5518313d2cc7509567:apps/api/tests/Fixtures/payments/nagad/pg_private.pem:private-key:1
+bff25d980ccf107b02d9ad5518313d2cc7509567:apps/api/tests/Fixtures/payments/nagad/weak_private.pem:private-key:1
+c074ceeb21bcc6ade108a69a245fc2c59b43a739:apps/api/app/Domain/Observability/Alerts/AlertRules.php:generic-api-key:21
+c074ceeb21bcc6ade108a69a245fc2c59b43a739:apps/api/tests/Feature/Observability/RedactionTest.php:jwt:35
+c567411b1914ddea2df5d3cb5d53427c8ed2ec29:tests/e2e/specs/phase9a-access.spec.ts:generic-api-key:16
+cb8f6af81f5bf2d1ef3e54f4ce284390562d8441:infrastructure/backup/tests/lib-test.sh:aws-access-token:50
+cd3d654866bc67aed54e90028fca07f9efa7201d:tests/e2e/specs/phase8.admin-visual.spec.ts:generic-api-key:20
+d6e47e10bfad0a2ddd5f07da2fa97825a6fb7d74:apps/api/.env.example:generic-api-key:197
+d6e47e10bfad0a2ddd5f07da2fa97825a6fb7d74:apps/api/tests/Fixtures/billing/sslcommerz/session.json:generic-api-key:16
+d6e47e10bfad0a2ddd5f07da2fa97825a6fb7d74:apps/api/tests/Fixtures/billing/sslcommerz/session.json:generic-api-key:7

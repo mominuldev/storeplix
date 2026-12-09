@@ -1,3 +1,5 @@
+// PHASE-9D §2.2: first import, so no Zod schema is built before JIT (eval) is switched off.
+import './lib/cspSafeZod';
 import type { MeResponse } from '@storeplix/api-client';
 import type { Store } from '@storeplix/types';
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';

@@ -3,3 +3,7 @@ packages:
   - "apps/super-admin"
   - "apps/storefront"
   - "packages/*"
+
+overrides:
+  # Security fix (GHSA for cross-spawn < 7.1.0, PHASE-9D-A deps-audit); exempt from the 14-day age rule (P9D)
+  cross-spawn: ^7.1.2

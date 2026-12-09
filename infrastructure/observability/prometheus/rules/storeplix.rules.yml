@@ -17,6 +17,8 @@
 #   wal_archive_stale    WAL last archived > 10 min (600 s) ago, or failing/off sev2
 #   restore_drill_overdue newest passed restore drill > 35 d (3024000 s)     sev3
 #   (StoreplixBackupReportMissing: Prometheus only, no in-app twin, sev3: no backup host report for 1 h)
+#   audit_chain_broken   last finished chain verification failed (gauge 0)  sev1   (Phase 9d-B, PHASE-9D P9D-23)
+#   audit_seal_stale     oldest unsealed audit row > 15 min (900 s)         sev2
 #
 # Unit tests: infrastructure/observability/prometheus/tests/storeplix.rules.test.yml (`promtool test rules`, CI job
 # observability-config). Runbooks: docs/deployment/ALERTS.md (one anchored playbook per alert).
@@ -199,3 +201,31 @@ groups:
         annotations:
           summary: No report from the backup host for more than 1 h
           runbook: docs/deployment/ALERTS.md#storeplixbackupreportmissing
+
+  # Phase 9d-B (PHASE-9D-CONTRACT P9D-23, §4.5; S405): the hash-chained audit log. Gauges rendered by the API
+  # (/internal/metrics): storeplix_audit_chain_last_verify_ok is 1/0 for the newest FINISHED verification (absent until
+  # the first one finishes, so a fresh stack never pages); storeplix_audit_oldest_unsealed_seconds is the age of the
+  # oldest row the sealer has not chained yet (0 when none). Runbooks: ALERTS.md → SECURITY-INCIDENT.md §3 / §3a.
+  - name: storeplix-audit-chain
+    rules:
+      - alert: StoreplixAuditChainBroken
+        expr: |
+          min(storeplix_audit_chain_last_verify_ok) == 0
+        labels:
+          severity: sev1
+          rule: audit_chain_broken
+          component: postgres
+        annotations:
+          summary: The last finished audit chain verification found a break (possible tampering)
+          runbook: docs/deployment/ALERTS.md#audit_chain_broken
+
+      - alert: StoreplixAuditSealStale
+        expr: |
+          max(storeplix_audit_oldest_unsealed_seconds) > 900
+        labels:
+          severity: sev2
+          rule: audit_seal_stale
+          component: scheduler
+        annotations:
+          summary: Oldest unsealed audit row is older than 15 min (audit:seal not keeping up)
+          runbook: docs/deployment/ALERTS.md#audit_seal_stale

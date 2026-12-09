@@ -35,7 +35,7 @@ describe('PHASE-9A constants', () => {
     expect(new Set(HEALTH_COMPONENTS.map((c) => c.key)).size).toBe(21);
     expect(QUEUE_NAMES).toHaveLength(15);
     expect(QUEUE_NAMES).toContain('webhooks-out');
-    expect(ALERT_RULE_KEYS).toHaveLength(10);
+    expect(ALERT_RULE_KEYS).toHaveLength(12); // + 3 backup (9b) + 2 audit chain (9d)
     const q: MonitoredComponentKey = 'queue:sms';
     expect(q).toBe('queue:sms');
     const perms: PlatformPermission[] = ['view_system_health', 'manage_incidents'];

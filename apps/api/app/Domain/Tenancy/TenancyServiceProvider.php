@@ -3,6 +3,9 @@
 namespace App\Domain\Tenancy;
 
 use App\Domain\Tenancy\Database\RlsSession;
+use App\Domain\Tenancy\Replica\PgReplicaProbe;
+use App\Domain\Tenancy\Replica\ReplicaProbe;
+use App\Domain\Tenancy\Support\ReplicaDb;
 use Illuminate\Auth\Events\Authenticated;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
@@ -27,6 +30,10 @@ class TenancyServiceProvider extends ServiceProvider
 
         // Phase 5b (RLS): GUC state of the app connection. Reset explicitly at request/job boundaries.
         $this->app->singleton(RlsSession::class);
+
+        // Phase 9c (PHASE-9C §2.1): explicit replica reads; the probe is swapped in tests.
+        $this->app->bind(ReplicaProbe::class, PgReplicaProbe::class);
+        $this->app->scoped(ReplicaDb::class);
     }
 
     public function boot(): void
@@ -42,7 +49,7 @@ class TenancyServiceProvider extends ServiceProvider
         $this->bootRowLevelSecurity();
 
         if ($this->app->runningInConsole()) {
-            $this->commands([Console\EnableRowLevelSecurity::class]);
+            $this->commands([Console\EnableRowLevelSecurity::class, Console\EnsureAuditPartitions::class]);
             Event::listen(MigrationsStarted::class, fn (MigrationsStarted $e) => $this->dropStaleResolveHost($e));
         }
     }
@@ -92,6 +99,7 @@ class TenancyServiceProvider extends ServiceProvider
         $boundary = function (object $event) use ($rls): void {
             if (($event->connectionName ?? null) !== 'sync') {
                 $rls()->reset();
+                $this->app->make(ReplicaDb::class)->boundary(); // PHASE-9C: read-your-writes is per job
             }
         };
         Event::listen(JobProcessing::class, $boundary);

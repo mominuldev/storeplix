@@ -9,7 +9,6 @@ use App\Domain\Media\Http\Resources\MediaPresenter;
 use App\Domain\Media\MediaMaps;
 use App\Domain\Orders\Models\Order;
 use App\Domain\Stores\Models\Store;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Sales overview (PHASE-7-CONTRACT §6.4): orders by `placed_at` in range. Sold orders = status shipped | delivered;
@@ -170,12 +169,12 @@ final class SalesReport
      */
     private function items(Store $store, ReportRange $range): array
     {
-        $sold = DB::table('orders')->select('orders.id')
+        $sold = ReportDb::table('orders')->select('orders.id')
             ->where('orders.tenant_id', $store->tenant_id)->where('orders.store_id', $store->id)
             ->whereIn('orders.status', self::SOLD)
             ->where('orders.placed_at', '>=', $range->startUtc())->where('orders.placed_at', '<', $range->endUtc());
 
-        $lines = DB::table('order_items')
+        $lines = ReportDb::table('order_items')
             ->where('order_items.tenant_id', $store->tenant_id)->where('order_items.store_id', $store->id)
             ->whereIn('order_items.order_id', $sold)
             ->groupBy('order_items.product_id', 'order_items.product_name')

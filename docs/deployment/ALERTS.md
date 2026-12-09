@@ -36,6 +36,8 @@ command would then act on your own containers and data. To practise the backup c
 | [`backup_stale`](#backup_stale) | sev2 | backups | newest successful full/differential > 26 h | yes | `StoreplixBackupStale` |
 | [`wal_archive_stale`](#wal_archive_stale) | sev2 | backups | WAL failing, off, or last archived > 10 min | yes | `StoreplixWalArchiveStale` |
 | [`restore_drill_overdue`](#restore_drill_overdue) | sev3 | backups | no passed drill for 35 days | yes | `StoreplixRestoreDrillOverdue` |
+| [`audit_chain_broken`](#audit_chain_broken) | sev1 | postgres | last finished audit chain verification failed | yes | `StoreplixAuditChainBroken` |
+| [`audit_seal_stale`](#audit_seal_stale) | sev2 | scheduler | oldest unsealed audit row > 15 min (900 s) | yes | `StoreplixAuditSealStale` |
 | [`StoreplixBackupReportMissing`](#storeplixbackupreportmissing) | sev3 | backups | no backup host report for 1 h | — | yes |
 | [`StoreplixScrapeDown`](#storeplixscrapedown) | sev2 | any target | target unreachable for 2 min | — | yes |
 
@@ -236,6 +238,30 @@ have not restored are a guess. The sidebar shows "1 degraded" until a drill pass
 attention). Default owner: the platform engineer on call this week (Q411).
 
 **Escalate**: a drill **fails** twice → sev2: our backups may not restore. Page the platform lead.
+
+## audit_chain_broken
+
+**sev1, security.** The newest finished audit chain verification (`VER-n`) found a break: a sealed `audit_logs` row
+changed, a row is missing, or a chain no longer matches its checkpoint or daily anchor
+(`StoreplixAuditChainBroken`, gauge `storeplix_audit_chain_last_verify_ok == 0`; component `postgres`). Treat it as
+**possible tampering** until proven otherwise. The audit log shows the red "Chain broken" banner with **Show entry**.
+
+**Do**: follow [SECURITY-INCIDENT.md §3](SECURITY-INCIDENT.md#3-audit-chain-broken-audit_chain_broken) — first 15
+minutes, evidence, `audit:verify-chain --scope=full`, anchor comparison. **Never "repair" the chain** (no re-seal, no
+UPDATE, no restore over production).
+
+**Escalate**: page the platform lead at once (sev1); they decide on breach handling (SECURITY-INCIDENT §5).
+
+## audit_seal_stale
+
+**sev2.** The oldest audit row that is not yet chained is older than 15 min (`StoreplixAuditSealStale`, gauge
+`storeplix_audit_oldest_unsealed_seconds > 900`; component `scheduler`). New audit rows are still **written** (nothing
+is lost), but they are not hash-chained, so tampering with them would go unnoticed until sealing catches up.
+
+**Do**: [SECURITY-INCIDENT.md §3a](SECURITY-INCIDENT.md#3a-audit-sealing-stale-audit_seal_stale). Usually the
+scheduler is down (then `scheduler_heartbeat` fires too) or `AUDIT_CHAIN_ENABLED=false` was left on.
+
+**Escalate**: not sealing again within 1 h, or `audit:seal` reports a database error → platform lead.
 
 ## StoreplixBackupReportMissing
 

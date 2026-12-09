@@ -180,6 +180,7 @@ And as `storeplix_app` without a tenant: `SELECT count(*) FROM orders;` must ret
 | Key | Value | Notes |
 |---|---|---|
 | `APP_ENV` | `production` | Turns on the production refusals below; `/api/v1/dev/*` routes are not registered |
+| `TRUSTED_PROXIES` | the load balancer / nginx networks | **Phase 9d (P9D-10, closes the code half of Q428):** read through `config/trustedproxy.php`; `bootstrap/app.php` reads config only, so `php artisan config:cache` / `optimize` keeps it (it is baked into the cached config: change it → re-cache). Comma-separated IPs/CIDRs; empty = none |
 | `APP_KEY` | secret manager | Also signs payment return URLs (26 h) and document downloads: rotating it invalidates the ones in flight |
 | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE` | `pgsql`, … | `DB_SSLMODE` as the provider requires |
 | `DB_USERNAME` / `DB_PASSWORD` | `storeplix_app` / secret | §2.4 |
@@ -293,11 +294,16 @@ Redis cache.
 | `fraud:resolve-stale` | every 5 min, no overlap | Phase 8.8a: orders with `guard_hold = 'checking'` older than 10 min (check job lost) → `CheckOrderRisk` re-dispatched per tenant with own-shop data only (idempotent: one check per order). A growing count of `checking` orders means the `default` queue is not draining |
 | `fraud:prune` | daily | Phase 8.8a: delete `checkout_otps` older than 24 h and `fraud_guard_events` older than 13 months |
 | `analytics:aggregate` | hourly at :20 Asia/Dhaka, no overlap, one server, in-process | Phase 8.2 nightly analytics snapshot + 35-day restatement; later runs are the catch-up (§12) |
+| `audit:seal` | every minute, one server | Phase 9d-B: chains new `audit_logs` rows per tenant/platform chain through the definer function (≤ 60 s per run). Behind > 15 min → alert `audit_seal_stale` (SECURITY-INCIDENT §3a). `AUDIT_CHAIN_ENABLED=false` makes it a no-op (emergencies only) |
+| `audit:anchor` | daily 00:15 UTC, one server | Phase 9d-B: checkpoints per advanced chain + one daily anchor to `audit_chain_anchors`, Loki (`audit.chain_anchor`) and the private bucket `platform/audit-anchors/{date}.json` (versioned, DEPLOY §10) |
+| `audit:verify-chain` | incremental nightly 03:00 Asia/Dhaka, full Fridays 03:00 Asia/Dhaka, one server | Phase 9d-B: independent PHP re-check of the chain (may read the admin replica); single flight; a failed run → alert `audit_chain_broken` (sev1, SECURITY-INCIDENT §3). A run with no progress for 15 min is marked `timed_out` |
+| `security:pull-dependency-audit` | hourly, one server | Phase 9d-B: newest `dependency-audit` artifact of a successful `security-scheduled` run (GitHub, `GITHUB_AUDIT_TOKEN`; SECURITY-INCIDENT §10). Empty token → no-op |
 
 Without the scheduler unpaid holds never expire, links never expire and a lost IPN is never reconciled. The `payments:*`,
 `payment-links:expire`, `couriers:sync` and `couriers:reconcile-bookings` take `--sync` to run the per-tenant jobs inline during an incident.
 
-Not scheduled (run by hand): `integrations:rotate-key`, `shipping:provision-defaults`, `stores:ensure-content`.
+Not scheduled (run by hand): `integrations:rotate-key`, `shipping:provision-defaults`, `stores:ensure-content`,
+`security:findings-import` (SECURITY-INCIDENT §6).
 `couriers:fake-advance` is for fake couriers only.
 
 ---

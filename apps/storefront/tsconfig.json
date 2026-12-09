@@ -2,6 +2,8 @@
   "extends": "@storeplix/config/tsconfig/next.json",
   "compilerOptions": {
     "verbatimModuleSyntax": false,
+    // lib/shared-cache is also imported natively by Node as Next's cacheHandler: relative imports carry `.ts`.
+    "allowImportingTsExtensions": true,
     "paths": {
       "@/*": [
         "./*"

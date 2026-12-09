@@ -1,5 +1,5 @@
 import { isStorefrontSuspended } from '@storeplix/types';
-import { z } from 'zod';
+import { z } from './zod';
 
 /** `{data: {availability: "suspended"}}` (openapi 1.9.0 `StorefrontSuspended`); every other field is ignored. */
 const SuspendedSchema = z.object({ data: z.object({ availability: z.literal('suspended') }) });

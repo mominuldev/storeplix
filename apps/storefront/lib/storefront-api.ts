@@ -1,6 +1,6 @@
 import 'server-only';
 import { cache } from 'react';
-import { z } from 'zod';
+import { z } from './zod';
 import type { SocialLinks, StoreContact, StorefrontCommerce, StorefrontConfig, StorefrontInboxConfig, StorefrontMedia } from '@storeplix/types';
 import { parseCommerce } from './commerce-schemas';
 import { parseInboxConfig } from './inbox-schemas';

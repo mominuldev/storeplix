@@ -335,11 +335,37 @@ DRILL-n, RTO < 1 h); audited one-tenant row recovery from a restored copy; read-
 drill drawer (Figma `2157:11252`); compose `backups` profile and CI `backup-restore` job; runbooks in `docs/deployment/`
 (README, DEPLOY, ROLLBACK, BACKUP-RESTORE, INCIDENT-RESPONSE, ALERTS) with a dry run; SECURITY T49 (S364–S377). Out:
 web-started restores (never), object lock, second region/DR, Redis backups, HA standby, automated drills (Q414).
+**9c** contract: `docs/development/PHASE-9C-CONTRACT.md` (**draft 2026-11-29; built and QA re-gated locally 2026-12-02, not merged, PO review pending**; branch
+`feat/phase-9c-scale-load`; openapi stays 1.29.0; ADR 0033; Q418–Q427 defaults in effect): explicit, allowlisted replica
+reads that keep the tenant setting and fall back to the primary; `audit_logs` partitioned by month with existing rows
+attached; storefront ISR cache on its own Redis; k6 load tests over 20 seeded shops with rate limits on; compose
+profiles `replica`, `storefront-cache` and `loadtest`; SECURITY T50 (S378–S387). No UI or API change. 9.3 stays open
+until a production-like staging run (Q424). Out: HA failover, PgBouncer, other partitioned tables (Q427).
+QA re-gate (`docs/reviews/phase-9c-qa.md`): local baseline runs (smoke, storefront 20 rps, checkout 10/min, mixed) 0 errors,
+API p95 93–148 ms, correctness checks pass; two-storefront cache checks pass; AC 3 pass locally, AC 1/2/5 not run by QA,
+AC 4 open (staging). Q428 (config caching off) and Q429 (merchant dashboard stays on the primary) added.
+Suites run locally 2026-12-03 (AC 5, sqlite only; Postgres/RLS jobs left to CI): API 1,991 pass / 152 skip, 58 fail only on
+the dev container (no GD: AI photos + demo media; `docs/` not mounted: SMS vectors), none in 9c code; storefront Vitest
+672/674 (2 skip), tsc + eslint clean; api-client 288/288; Pint clean; `node --test` load helpers 32/32; `k6 inspect` (2.4.0)
+on all four scripts ok. AC 1 and AC 2 still not run.
+**9d** contract: `docs/development/PHASE-9D-CONTRACT.md` (**draft 2026-12-04, PO review pending**; openapi 1.30.0;
+ADR 0034; Q430–Q452 defaults in effect, Q438 pentest vendor/timing and Q440 SLA are PO decisions; Q100 moved here), two
+parts: **9d-A** (`feat/phase-9d-security-hardening`) — per-request nonce CSP on the storefront with per-store tracking
+hosts, `script-src 'self'` on the SPAs, restrictive API CSP, `CSP_MODE_*` report-only → enforce (SPAs enforce, storefront
+after 14 clean days), grouped CSP report intake (page templates only, sampled, 30 days), header baseline + HSTS, CI
+`deps-audit` / `secrets-scan` / `image-scan` / `security-headers` / `csp-spa`, Dependabot, actions pinned by SHA,
+`TRUSTED_PROXIES` into config (Q428), `pentest:seed`, pentest scope + SLA, SECURITY-INCIDENT playbook; **9d-B**
+(`feat/phase-9d-audit-chain`) — per-tenant SHA-256 chains on `audit_logs` sealed every minute by a definer function, guard
+trigger, admin role loses UPDATE/DELETE, daily anchors, independent verifier (nightly, weekly full, on demand),
+`audit_chain_broken` / `audit_seal_stale` alerts, allowlisted before/after diffs, `request_id`, CSV export; super-admin
+Security page (dependency audit pulled from CI, advisories, CSP reports, pentest findings drawer) and the audit-log
+chain/verify/diff UI (Figma `2167:11865`, `39:16118`); SECURITY T51 (S388–S407). 9.4 closes only on a vendor retest with
+no open Critical/High. Out: WAF, Trusted Types, HSTS preload, merchant diffs, notarisation (Q452).
 | # | Task | Owner | AC |
 |---|---|---|---|
 | 9.1 | Observability: centralized logs, Sentry, metrics dashboards, alerts — ✅ Phase 9a merged to main 2026-11-29 (INFRA/API/WEB/SF/ADMIN; openapi 1.28.0); QA gate PASS (24/24 Playwright, docs/reviews/phase-9a-qa.md); open: Q388–Q391 defaults in effect, Postgres/RLS/race, Sentry DSN and Prometheus forced-fire checks not run locally | QA | Alert on 5xx rate, queue wait, DB CPU |
 | 9.2 | Backups PITR + restore drill — ✅ Phase 9b merged to main 2026-11-29 (INFRA/API/ADMIN; openapi 1.29.0, ADR 0032); QA gate FAIL → re-gate PASS (Pest 1,897/0, Playwright 29/29 ×2 + 9a 24/24, lab PITR + drill 11/11, docs/reviews/phase-9b-qa.md); `archive_timeout` 30 s (Q415); first production drill pending (Q411) | QA | Documented restore < 1 h |
 | 9.3 | Load test (k6): 200 rps storefront, 50 checkouts/min | QA | p95 < 500 ms API, no errors |
-| 9.4 | Security: external pentest, dependency audit, CSP hardening | QA/ARCH | No high findings open |
+| 9.4 | Security: external pentest, dependency audit, CSP hardening — Phase 9d contract drafted 2026-12-04 (PHASE-9D-CONTRACT; parts A + B; ADR 0034; openapi 1.30.0); closes only on the vendor retest (P9D-14); **9d-A built 2026-12-05** on `feat/phase-9d-security-hardening` (API/SF/WEB/ADMIN/INFRA: headers + CSP, CSP reports, CI deps/secrets/image/header/csp-spa gates, Dependabot, pentest seed/clean + scope/findings docs, deps patched): QA gate FAIL → re-gate PASS (docs/reviews/phase-9d-a-qa.md); open: backup image `gosu` base bump (PO), PENTEST-SCOPE blanks (Q438), storefront 14-day report-only window; next 9d-B (audit chain + Security page) | QA/ARCH | No high findings open |
 | 9.5 | Read replica, audit log partitioning, Redis ISR cache handler | API/QA | — |
 | 9.6 | Runbooks in `docs/deployment/` — ✅ merged with Phase 9b 2026-11-29; AI lab dry run passed (docs/reviews/phase-9b-runbook-dry-run.md); **AC open**: human dry run + go-live blockers (compose.prod.yml, image publishing, deploy workflow, storefront Dockerfile; docs/deployment/README.md §7) | ARCH/QA | On-call can deploy/rollback from doc |

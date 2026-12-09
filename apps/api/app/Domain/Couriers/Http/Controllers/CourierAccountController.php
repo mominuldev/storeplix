@@ -21,6 +21,7 @@ use App\Domain\Orders\Models\Shipment;
 use App\Domain\Shared\Http\ApiException;
 use App\Domain\Stores\Models\Store;
 use App\Domain\Tenancy\Models\Tenant;
+use App\Domain\Tenancy\Support\AuditDiff;
 use App\Domain\Tenancy\Support\AuditLogger;
 use App\Domain\Tenancy\TenantContext;
 use App\Domain\Themes\StoreThemeService;
@@ -91,6 +92,8 @@ final class CourierAccountController
                 FeatureGate::assertWithin($this->tenant($store), Limit::CourierConnections);
             }
             $replaced = $account !== null && $account->status !== CourierAccount::DISCONNECTED;
+            $beforeDiff = ['mode' => $replaced ? $account->mode : null, 'is_default' => $account !== null ? (bool) $account->is_default : null,
+                'credentials' => $replaced ? 'previous' : null];
             if ($account === null) {
                 $account = new CourierAccount;
                 $account->id = $candidate->id;
@@ -125,7 +128,9 @@ final class CourierAccountController
             }
             $account->save();
 
-            $this->audit->log('integration.connected', $account, ['kind' => 'courier', 'provider' => $provider, 'mode' => $mode, 'replaced' => $replaced]);
+            // PHASE-9D §4.6: mode / default with values; credentials only as changed (never stored).
+            $this->audit->log('integration.connected', $account, AuditDiff::attach(['kind' => 'courier', 'provider' => $provider, 'mode' => $mode, 'replaced' => $replaced],
+                $beforeDiff, ['mode' => $mode, 'is_default' => (bool) $account->is_default, 'credentials' => 'submitted'], 'courier'));
 
             return $account;
         });
@@ -159,6 +164,7 @@ final class CourierAccountController
                 $changed[] = 'pickup_location_id';
             }
             $default = $input['is_default'] ?? null;
+            $beforeDiff = ['is_default' => (bool) $account->is_default];
             if ($default !== null && $default !== $account->is_default) {
                 if ($default) {
                     CourierAccount::query()->where('store_id', $store->id)->whereKeyNot($account->id)->where('is_default', true)
@@ -170,7 +176,8 @@ final class CourierAccountController
             if ($changed !== []) {
                 $account->revision++;
                 $account->save();
-                $this->audit->log('integration.updated', $account, ['kind' => 'courier', 'provider' => $provider, 'changed' => array_values(array_unique($changed))]);
+                $this->audit->log('integration.updated', $account, AuditDiff::attach(['kind' => 'courier', 'provider' => $provider, 'changed' => array_values(array_unique($changed))],
+                    $beforeDiff, ['is_default' => (bool) $account->is_default], 'courier'));
             }
 
             return $account;
@@ -222,7 +229,8 @@ final class CourierAccountController
             $account->setWebhookSecret($secret);
             $account->revision++;
             $account->save();
-            $this->audit->log('integration.updated', $account, ['kind' => 'courier', 'provider' => $provider, 'changed' => ['webhook_secret']]);
+            $this->audit->log('integration.updated', $account, AuditDiff::attach(['kind' => 'courier', 'provider' => $provider, 'changed' => ['webhook_secret']],
+                ['webhook_secret' => 'previous'], ['webhook_secret' => 'rotated'], 'courier'));
 
             return $account;
         });

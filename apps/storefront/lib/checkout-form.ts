@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import type { BdDistrict, BdGeo, BdThana, CheckoutInput, GatewayProvider, PaymentMethod } from '@storeplix/types';
 
 /**

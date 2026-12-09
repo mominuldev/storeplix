@@ -18,6 +18,7 @@ use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Routing\Route as RouteObject;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Route;
@@ -548,7 +549,8 @@ class ImpersonationTest extends TestCase
             return false;
         }
 
-        return ! in_array($route->getName(), ['auth.logout', 'auth.impersonation.store', 'auth.impersonation.destroy'], true);
+        // csp-reports.store (PHASE-9D §2.5): public and sessionless (no auth, no tenant, no DB write; Redis counts only).
+        return ! in_array($route->getName(), ['auth.logout', 'auth.impersonation.store', 'auth.impersonation.destroy', 'csp-reports.store'], true);
     }
 
     private function param(RouteObject $route, string $name, Store $store): string
@@ -577,10 +579,14 @@ class ImpersonationTest extends TestCase
     private function snapshotRows(): array
     {
         $skip = ['sessions', 'cache', 'cache_locks', 'jobs', 'job_batches', 'failed_jobs', 'migrations'];
+        // PHASE-9C P9C-5: partitions are read through their parent (no role may read a partition directly).
+        $partitions = DB::connection()->getDriverName() === 'pgsql'
+            ? array_map(fn ($r) => (string) $r->relname, DB::select('select relname from pg_class where relispartition'))
+            : [];
         $rows = [];
         foreach (Schema::getTables() as $table) {
             $name = (string) $table['name'];
-            if (! in_array($name, $skip, true) && ! str_starts_with($name, 'sqlite_')) {
+            if (! in_array($name, $skip, true) && ! in_array($name, $partitions, true) && ! str_starts_with($name, 'sqlite_')) {
                 $rows[$name] = (string) json_encode($this->platformTable($name)->get());
             }
         }

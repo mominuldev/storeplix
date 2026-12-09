@@ -3,7 +3,7 @@
 import { cookies, headers } from 'next/headers';
 import { refresh } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { z } from 'zod';
+import { z } from '@/lib/zod';
 import { toShopperTracking, type ShopperTracking } from '@/lib/tracking';
 import { ORDER_ACCESS_COOKIE, ORDER_ACCESS_MAX_AGE, orderAccessCookieValue } from '@/lib/inbox-shared';
 import {

@@ -1,0 +1,164 @@
+# Phase 9d (PHASE-9D-CONTRACT §3, P9D-8, P9D-9, P9D-24; S394 – S396, S406): the daily security audit of `main`.
+# Runs the same dependency audit as CI `deps-audit` WITHOUT failing early, writes `dependency-audit.json`
+# (DependencyAuditReport, packages/types, schema storeplix.dependency-audit.v1) and uploads it as artifact
+# `dependency-audit` (14 days). The API pulls the newest artifact of a SUCCESSFUL run of this workflow
+# (`security:pull-dependency-audit`, hourly, GITHUB_AUDIT_TOKEN = fine-grained, actions:read on this repo only), so the
+# `audit` job succeeds whenever the report was produced, even when it lists blocking advisories, and the image scan
+# records its result as a job output instead of failing the run (9d-B): a fixable High in a base image must not stop the
+# Security page from getting fresh dependency data. Policy failures and a failing image scan are reported by the
+# `notify` job: one open issue labelled `security`, updated in place, holding advisory ids, packages and versions only
+# (plus ::error annotations on the run). Never prints tokens or file contents.
+#
+# CONTRACT with the API (P9D-24): artifact name `dependency-audit` (fixed), one file `dependency-audit.json`
+# (schema storeplix.dependency-audit.v1), retention 14 days, produced only by the `audit` job of this workflow
+# (`.github/workflows/security-scheduled.yml`) on `main`. CI's own report is uploaded as `dependency-audit-ci`, never
+# under this name. Every action is pinned by full commit SHA (S396).
+name: Security (scheduled)
+
+on:
+  schedule:
+    - cron: '30 20 * * *'   # 02:30 Asia/Dhaka
+  workflow_dispatch:
+
+concurrency:
+  group: security-scheduled
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: dependency audit (report)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      policy: ${{ steps.report.outputs.policy }}
+    env:
+      COMPOSER_IMAGE: composer:2.11.1@sha256:8de2184c6de224f4689e8f80ed5f5edaf0030b6b8b7839a22a2bcb6722ac87d0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+      - id: start
+        run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - name: composer audit --locked (apps/api)
+        id: composer
+        run: |
+          t0=$(date +%s)
+          docker run --rm -v "$PWD/apps/api/composer.json:/app/composer.json:ro" -v "$PWD/apps/api/composer.lock:/app/composer.lock:ro" \
+            -w /app -e COMPOSER_HOME=/tmp/composer "$COMPOSER_IMAGE" \
+            composer audit --locked --format=json --abandoned=ignore --no-interaction > "$RUNNER_TEMP/composer-audit.json" || true
+          echo "seconds=$(( $(date +%s) - t0 ))" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: pnpm audit (production only, and all)
+        id: pnpm
+        run: |
+          t0=$(date +%s)
+          pnpm audit --prod --json > "$RUNNER_TEMP/pnpm-prod.json" || true
+          pnpm audit --json > "$RUNNER_TEMP/pnpm-all.json" || true
+          echo "seconds=$(( $(date +%s) - t0 ))" >> "$GITHUB_OUTPUT"
+      - name: dependency-audit.json (policy result recorded, not failing here)
+        id: report
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          set +e
+          python3 .github/security/dependency-audit.py report --gate \
+            --composer-audit "$RUNNER_TEMP/composer-audit.json" --composer-lock apps/api/composer.lock \
+            --pnpm-prod "$RUNNER_TEMP/pnpm-prod.json" --pnpm-all "$RUNNER_TEMP/pnpm-all.json" \
+            --composer-seconds "${{ steps.composer.outputs.seconds }}" --pnpm-seconds "${{ steps.pnpm.outputs.seconds }}" \
+            --exceptions .github/security/audit-exceptions.yml --out "$RUNNER_TEMP/out/dependency-audit.json" \
+            --run-id "${{ github.run_id }}" --commit "$(git rev-parse HEAD)" --started-at "${{ steps.start.outputs.at }}" \
+            --summary "$GITHUB_STEP_SUMMARY" | tee "$RUNNER_TEMP/out/summary.txt"
+          rc=${PIPESTATUS[0]}
+          set -e
+          test -s "$RUNNER_TEMP/out/dependency-audit.json" || { echo "::error::no report written"; exit 1; }
+          if [ "$rc" = 0 ]; then echo "policy=passed" >> "$GITHUB_OUTPUT"; else echo "policy=failed" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dependency-audit
+          path: ${{ runner.temp }}/out/dependency-audit.json
+          retention-days: 14
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dependency-audit-summary
+          path: ${{ runner.temp }}/out/summary.txt
+          retention-days: 14
+
+  image-scan:
+    name: image scan (Trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      result: ${{ steps.trivy.outcome }}
+    env:
+      TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+      - name: Build both images
+        run: |
+          docker build --target app -t storeplix-api:scheduled apps/api
+          docker build -f infrastructure/docker/postgres-backup/Dockerfile -t storeplix-postgres-backup:scheduled infrastructure
+      # continue-on-error: the outcome (success | failure) goes to `notify` through the job output; the run itself stays
+      # successful so the API's pull of the newest successful run keeps working (P9D-24).
+      - name: Trivy (HIGH,CRITICAL, fixable only)
+        id: trivy
+        continue-on-error: true
+        run: |
+          fail=0
+          for img in storeplix-api:scheduled storeplix-postgres-backup:scheduled; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image --scanners vuln \
+              --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress --timeout 10m "$img" \
+              || { echo "::error::${img}: fixable High/Critical vulnerabilities"; fail=1; }
+          done
+          exit $fail
+
+  notify:
+    name: open / update the security issue
+    needs: [audit, image-scan]
+    if: always() && (needs.audit.outputs.policy == 'failed' || needs.audit.result == 'failure' || needs.image-scan.result == 'failure' || needs.image-scan.outputs.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: dependency-audit-summary
+          path: summary
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          AUDIT: ${{ needs.audit.result }}
+          POLICY: ${{ needs.audit.outputs.policy }}
+          IMAGES: ${{ needs.image-scan.outputs.result || needs.image-scan.result }}
+        run: |
+          title="Security audit failing on main"
+          {
+            echo "The scheduled security audit failed on $(date -u +%F). Run: ${RUN_URL}"
+            echo
+            echo "- dependency audit job: ${AUDIT}, policy: ${POLICY:-unknown}"
+            echo "- image scan: ${IMAGES}"
+            echo
+            # The summary holds advisory ids, packages, versions and severities only (dependency-audit.py).
+            [ -s summary/summary.txt ] && sed -n '/^## Dependency audit/,$p' summary/summary.txt | head -200
+            echo
+            echo "Fix by PR, or add a dated exception in .github/security/audit-exceptions.yml (PHASE-9D P9D-8)."
+          } > body.md
+          gh label create security --color B60205 --description "Security audit" 2>/dev/null || true
+          num=$(gh issue list --label security --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body-file body.md
+          else
+            gh issue create --title "$title" --label security --body-file body.md
+          fi

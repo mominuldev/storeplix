@@ -8,6 +8,7 @@ use App\Domain\Billing\FeatureGate;
 use App\Domain\Billing\Models\Subscription;
 use App\Domain\Billing\Support\BillingLock;
 use App\Domain\Shared\Http\ApiException;
+use App\Domain\Tenancy\Support\AuditDiff;
 use App\Domain\Tenancy\TenantContext;
 use Illuminate\Support\Facades\DB;
 
@@ -36,7 +37,9 @@ final class ExtendSubscription
             }
             DB::table('subscriptions')->where('id', $sub->id)->where('tenant_id', $sub->tenant_id)->update($set + ['updated_at' => now()]);
             FeatureGate::forget($tenantId);
-            $actor->audit('billing.period_extended', $sub, ['days' => $days, 'reason' => $actor->reason]);
+            $before = array_map(fn ($c) => $sub->{$c}?->toIso8601ZuluString(), array_combine(array_keys($set), array_keys($set)));
+            $after = array_map(fn ($v) => $v->toIso8601ZuluString(), $set);
+            $actor->audit('billing.period_extended', $sub, AuditDiff::attach(['days' => $days, 'reason' => $actor->reason], $before, $after, 'subscription'));
 
             return $sub->refresh()->load('plan');
         })));

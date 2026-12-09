@@ -1,6 +1,19 @@
 // Phase 8.1 super admin (PHASE-8-1-CONTRACT §6; openapi 1.9.0 tag `admin`; amendment A1 adds `settings`). Every /admin/* call is account-level: no
 // X-Tenant-Id is ever sent (the admin API never reads it). Writes take a `reason` (5–500 chars, stored in the audit log).
 import type {
+  AuditChainRowFilter,
+  AuditChainSummary,
+  AuditChainVerification,
+  AuditChainVerificationInput,
+  CspViolationFilters,
+  CspViolationGroup,
+  DependencyAdvisory,
+  DependencyAdvisoryFilters,
+  SecurityFinding,
+  SecurityFindingFilters,
+  SecurityFindingSummary,
+  SecurityFindingUpdateInput,
+  SecurityOverview,
   AddIncidentNoteInput,
   BackupOverview,
   BackupRun,
@@ -200,6 +213,8 @@ export interface AdminAuditFilters {
   from?: string;
   to?: string;
   impersonation?: boolean;
+  /** Phase 9d-B: sealed | pending | legacy | broken */
+  chain_status?: AuditChainRowFilter;
   cursor?: string;
   per_page?: number;
 }
@@ -266,9 +281,33 @@ export function adminAuditQuery(f: AdminAuditFilters = {}): Query {
     'filter[from]': blank(f.from),
     'filter[to]': blank(f.to),
     'filter[impersonation]': f.impersonation ? 1 : undefined,
+    'filter[chain_status]': f.chain_status,
     cursor: blank(f.cursor),
     per_page: f.per_page,
   };
+}
+
+/** PHASE-9D §5.1 CSV export: the list filters without cursor/per_page. */
+export function adminAuditExportQuery(f: AdminAuditFilters = {}): Query {
+  const q = adminAuditQuery(f);
+  delete q.cursor;
+  delete q.per_page;
+  return q;
+}
+
+/** PHASE-9D §5.1 CSP violation groups: unset filters are not sent (API default range 24h). */
+export function adminCspViolationQuery(f: CspViolationFilters = {}): Query {
+  return { 'filter[range]': f.range, 'filter[app]': f.app, 'filter[class]': f.class };
+}
+
+/** PHASE-9D §5.1 dependency advisories (cursor). */
+export function adminAdvisoryQuery(f: DependencyAdvisoryFilters = {}): Query {
+  return { 'filter[severity]': f.severity, 'filter[status]': f.status, cursor: blank(f.cursor), per_page: f.per_page };
+}
+
+/** PHASE-9D §5.1 pentest findings (cursor). */
+export function adminFindingQuery(f: SecurityFindingFilters = {}): Query {
+  return { 'filter[status]': f.status, 'filter[severity]': f.severity, cursor: blank(f.cursor), per_page: f.per_page };
 }
 
 export function adminImpersonationQuery(f: AdminImpersonationFilters = {}): Query {
@@ -546,6 +585,43 @@ export function createAdminApi(t: AdminTransport) {
     },
 
     auditLogs: (filters: AdminAuditFilters = {}) => list<AdminAuditEntry, CursorMeta>('/admin/audit-logs', adminAuditQuery(filters), emptyCursor()),
+
+    /**
+     * PHASE-9D-B audit chain (`39:16118`, `2167:12454`, `2167:12663`). Reads `view_system_health`; `startVerification`
+     * `manage_incidents` (202 queued; 409 `verification_running`); `export` `manage_settings` (CSV, ≤ 50,000 rows, else
+     * 422 `export_too_large`; throttled 5/h).
+     */
+    auditChain: {
+      /** Banner state; poll every 5 s while `status === 'verifying'`. */
+      summary: () => get<AuditChainSummary>('/admin/audit-logs/chain'),
+      verifications: (cursor?: string) =>
+        list<AuditChainVerification, CursorMeta>('/admin/audit-logs/verifications', { cursor: blank(cursor) }, emptyCursor()),
+      verification: (id: string) => get<AuditChainVerification>(`/admin/audit-logs/verifications/${enc(id)}`),
+      startVerification: (input: AuditChainVerificationInput) =>
+        post<AuditChainVerification>('/admin/audit-logs/verifications', { scope: input.scope, tenant_id: input.tenant_id ?? null }),
+      export: (filters: AdminAuditFilters = {}) =>
+        t.requestBlob('/admin/audit-logs/export', { query: adminAuditExportQuery(filters), fallbackName: 'audit-log.csv' }),
+    },
+
+    /**
+     * PHASE-9D Security page (`/security`, `2167:11866`). Overview, advisories and CSP groups `view_system_health`;
+     * findings `manage_incidents` (403 otherwise); `accepted_risk` also needs `manage_settings`.
+     */
+    security: {
+      overview: () => get<SecurityOverview>('/admin/security'),
+      advisories: (filters: DependencyAdvisoryFilters = {}) =>
+        list<DependencyAdvisory, CursorMeta>('/admin/security/advisories', adminAdvisoryQuery(filters), emptyCursor()),
+      cspViolations: (filters: CspViolationFilters = {}) =>
+        get<CspViolationGroup[]>('/admin/security/csp-violations', adminCspViolationQuery(filters)),
+      findings: {
+        list: (filters: SecurityFindingFilters = {}) =>
+          list<SecurityFindingSummary, CursorMeta>('/admin/security/findings', adminFindingQuery(filters), emptyCursor()),
+        get: (id: string) => get<SecurityFinding>(`/admin/security/findings/${enc(id)}`),
+        /** 409 `finding_conflict` (stale `version`); 422 `finding_rule` with `details.rule` (FindingRuleViolation). */
+        update: (id: string, input: SecurityFindingUpdateInput) =>
+          t.request<SecurityFinding>(`/admin/security/findings/${enc(id)}`, { method: 'PATCH', body: input, noTenant: true }),
+      },
+    },
 
     impersonations: {
       list: (filters: AdminImpersonationFilters = {}) =>

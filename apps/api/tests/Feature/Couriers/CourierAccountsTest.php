@@ -143,7 +143,10 @@ class CourierAccountsTest extends TestCase
         $this->assertArrayNotHasKey('credentials', $account->toArray());
         $this->assertArrayNotHasKey('webhook_secret_encrypted', $account->toArray());
         $audit = $this->inTenant($tenant, fn () => $this->platformQuery(AuditLog::class)->where('action', 'integration.connected')->firstOrFail());
-        $this->assertSame(['kind' => 'courier', 'provider' => 'steadfast', 'mode' => 'live', 'replaced' => false], $audit->meta);
+        // PHASE-9D §4.6: meta.diff records mode / default with values and the credentials only as changed.
+        $this->assertSame(['kind' => 'courier', 'provider' => 'steadfast', 'mode' => 'live', 'replaced' => false, 'diff' => [
+            'credentials' => ['redacted' => true], 'is_default' => ['before' => null, 'after' => true], 'mode' => ['before' => null, 'after' => 'live'],
+        ]], $audit->meta);
 
         // Reconnect (new credentials): the secret stays, nothing is shown again; the list never shows secrets.
         $again = $this->connect($h, $store, credentials: ['api_key' => 'sf-api-key-new1', 'secret_key' => 'other'])->assertOk();

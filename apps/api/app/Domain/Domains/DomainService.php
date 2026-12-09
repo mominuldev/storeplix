@@ -14,6 +14,7 @@ use App\Domain\Shared\Http\ApiException;
 use App\Domain\Stores\Models\Store;
 use App\Domain\Stores\Models\StoreDomain;
 use App\Domain\Tenancy\Models\Tenant;
+use App\Domain\Tenancy\Support\AuditDiff;
 use App\Domain\Tenancy\Support\AuditLogger;
 use App\Domain\Tenancy\Support\PreTenantLookup;
 use App\Domain\Tenancy\TenantContext;
@@ -115,7 +116,8 @@ final class DomainService
         }
         $this->audit->log('domain.removed', $domain, ['hostname' => $domain->hostname, 'status' => $domain->status], $user);
         if ($fallback !== null) {
-            $this->audit->log('domain.primary_changed', $domain, ['from' => $domain->hostname, 'to' => $fallback, 'reason' => 'removed'], $user);
+            $this->audit->log('domain.primary_changed', $domain, AuditDiff::attach(['from' => $domain->hostname, 'to' => $fallback, 'reason' => 'removed'],
+                ['primary' => $domain->hostname], ['primary' => $fallback], 'store_domain'), $user);
             $this->notifier->mail($domain->tenant_id, $domain->store_id, DomainStatusMail::PRIMARY_FALLBACK, $domain->hostname, fallbackHost: $fallback);
         }
     }
@@ -152,7 +154,8 @@ final class DomainService
         });
 
         if ($changed) {
-            $this->audit->log('domain.primary_changed', $domain, ['from' => $previous, 'to' => $domain->hostname, 'reason' => 'merchant'], $user);
+            $this->audit->log('domain.primary_changed', $domain, AuditDiff::attach(['from' => $previous, 'to' => $domain->hostname, 'reason' => 'merchant'],
+                ['primary' => $previous], ['primary' => $domain->hostname], 'store_domain'), $user);
             $this->notifier->routingChanged($store->tenant_id, $store->id, array_values(array_filter([$previous, $domain->hostname])));
         }
 

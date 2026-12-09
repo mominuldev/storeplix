@@ -67,7 +67,7 @@ trait ForksRaces
         return $results;
     }
 
-    /** Truncates every table the race committed (all but migrations and the seeded plans) and reopens the test transaction. */
+    /** Truncates every table the race committed (all but migrations, the seeded plans and the audit chain cutover row) and reopens the test transaction. */
     protected function raceCleanup(): void
     {
         if (DB::getDriverName() !== 'pgsql') {
@@ -86,7 +86,7 @@ trait ForksRaces
             DB::rollBack();
         }
         $tables = array_map(fn ($r) => '"'.$r->tablename.'"', $db->select(
-            "SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename NOT IN ('migrations', 'plans')"
+            "SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename NOT IN ('migrations', 'plans', 'audit_chain_settings')"
         ));
         if ($tables !== []) {
             $db->statement('TRUNCATE TABLE '.implode(', ', $tables).' RESTART IDENTITY CASCADE');
