@@ -35,7 +35,7 @@ function makeStore(status: 'active' | 'draft', mode: StoreMode): CurrentStore {
         icons: { apple_touch: null, icon_192: null, icon_512: null }, primary_host: 'demo.localhost',
       },
       contact: { phone: null, email: null, whatsapp: null, support_hours: null },
-      social: { facebook: null, instagram: null, youtube: null },
+      social: { facebook: null, instagram: null, youtube: null, tiktok: null },
       preview: mode === 'preview',
       commerce: null,
       theme: undefined,

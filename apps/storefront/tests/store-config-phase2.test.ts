@@ -26,7 +26,7 @@ describe('StorefrontConfig schema: Phase 2 fields', () => {
     const res = await getStorefrontConfig('p2-missing.localhost', null);
     if (res.status !== 'found') throw new Error('expected found');
     expect(res.config.contact).toEqual({ phone: null, email: null, whatsapp: null, support_hours: null });
-    expect(res.config.social).toEqual({ facebook: null, instagram: null, youtube: null });
+    expect(res.config.social).toEqual({ facebook: null, instagram: null, youtube: null, tiktok: null });
     expect(res.config.store.icons).toEqual({ apple_touch: null, icon_192: null, icon_512: null });
   });
 
@@ -45,7 +45,7 @@ describe('StorefrontConfig schema: Phase 2 fields', () => {
     if (res.status !== 'found') throw new Error('expected found');
     expect(res.config.store.icons).toEqual({ apple_touch: 'https://cdn/a.png', icon_192: null, icon_512: null });
     expect(res.config.contact).toEqual({ phone: '+8801712345678', email: null, whatsapp: null, support_hours: null });
-    expect(res.config.social).toEqual({ facebook: null, instagram: null, youtube: null });
+    expect(res.config.social).toEqual({ facebook: null, instagram: null, youtube: null, tiktok: null });
   });
 });
 

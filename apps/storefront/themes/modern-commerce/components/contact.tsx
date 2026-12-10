@@ -26,18 +26,33 @@ const NETWORKS: Array<{ key: SocialNetwork; label: string; icon: IconName }> = [
   { key: 'facebook', label: 'Facebook', icon: 'facebook' },
   { key: 'instagram', label: 'Instagram', icon: 'instagram' },
   { key: 'youtube', label: 'YouTube', icon: 'youtube' },
+  { key: 'tiktok', label: 'TikTok', icon: 'tiktok' },
 ];
 
-export function socialItems(social: SocialLinks) {
-  return NETWORKS.flatMap((n) => {
+export interface SocialItem {
+  key: SocialNetwork | 'whatsapp';
+  label: string;
+  icon: IconName;
+  href: string;
+}
+
+/**
+ * Footer social icons. WhatsApp has no social URL of its own: it reuses the Contact WhatsApp number
+ * (`contact.whatsapp` → wa.me), so the merchant enters it once.
+ */
+export function socialItems(social: SocialLinks, contact?: Pick<StoreContact, 'whatsapp'>): SocialItem[] {
+  const items: SocialItem[] = NETWORKS.flatMap((n) => {
     const href = socialHref(n.key, social[n.key]);
     return href ? [{ ...n, href }] : [];
   });
+  const wa = contact?.whatsapp ? whatsappHref(contact.whatsapp) : null;
+  if (wa) items.push({ key: 'whatsapp', label: 'WhatsApp', icon: 'whatsapp', href: wa });
+  return items;
 }
 
 /** Figma footer "Social" row (1:10706): 44px outlined circles. */
-export function SocialLinksRow({ social, tone = 'dark' }: { social: SocialLinks; tone?: 'dark' | 'light' }) {
-  const items = socialItems(social);
+export function SocialLinksRow({ social, contact, tone = 'dark' }: { social: SocialLinks; contact?: Pick<StoreContact, 'whatsapp'>; tone?: 'dark' | 'light' }) {
+  const items = socialItems(social, contact);
   if (items.length === 0) return null;
   const ring = tone === 'dark' ? 'border-paper hover:bg-paper/10' : 'border-line text-ink hover:bg-sunken';
   return (
@@ -51,7 +66,7 @@ export function SocialLinksRow({ social, tone = 'dark' }: { social: SocialLinks;
             aria-label={s.label}
             className={`flex size-11 items-center justify-center rounded-full border ${ring}`}
           >
-            <Icon name={s.icon} />
+            <Icon name={s.icon} size={20} />
           </a>
         </li>
       ))}

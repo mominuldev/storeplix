@@ -161,7 +161,7 @@ function makeStore(mode: StoreMode, tracking: StorefrontTrackingConfig | null | 
   const config: CurrentStore['config'] = {
     store: { id: '01J', name: 'Demo Store', slug: 'demo', status: mode === 'coming_soon' ? 'draft' : 'active', currency: 'BDT', logo_url: null, favicon_url: null, icons: { apple_touch: null, icon_192: null, icon_512: null }, primary_host: HOST },
     contact: { phone: null, email: null, whatsapp: null, support_hours: null },
-    social: { facebook: null, instagram: null, youtube: null },
+    social: { facebook: null, instagram: null, youtube: null, tiktok: null },
     preview: mode === 'preview',
     commerce: null,
     theme: undefined,

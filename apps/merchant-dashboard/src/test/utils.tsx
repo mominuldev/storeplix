@@ -94,7 +94,7 @@ export function settingsFixture(overrides: Record<string, unknown> = {}) {
     identity: { name: 'Mugdho Fashion', name_bn: null, slug: 'mugdho', primary_domain: 'mugdho.storeplix.com', business_categories: ['fashion'] },
     branding: { logo: null, favicon: null, primary_color: '#5b53ff', secondary_color: '#fc856d' },
     contact: { phone: null, email: null, whatsapp: null, support_hours: null },
-    social: { facebook: null, instagram: null, youtube: null },
+    social: { facebook: null, instagram: null, youtube: null, tiktok: null },
     address: { street: null, division: null, district: null, area: null, postcode: null, use_for_returns: true },
     region: { country: 'BD', currency: 'BDT', timezone: 'Asia/Dhaka' },
     updated_at: '2026-11-21T00:00:00Z',
