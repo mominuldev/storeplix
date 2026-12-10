@@ -109,6 +109,8 @@ class AlertsTest extends TestCase
 
     public function test_evaluator_opens_once_annotates_clears_and_refires_and_never_resolves(): void
     {
+        // Frozen: the clear step forgets only the current minute's window, which flaked across hh:mm:00.
+        $this->freezeSecond();
         $evaluator = app(AlertEvaluator::class);
         $this->http(200, 20);
         $evaluator->run();
