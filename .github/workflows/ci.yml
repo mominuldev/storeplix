@@ -38,8 +38,8 @@ jobs:
       spa_csp: ${{ steps.filter.outputs.spa_csp }}
       images: ${{ steps.filter.outputs.images }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
           filters: |
@@ -138,7 +138,7 @@ jobs:
     if: needs.changes.outputs.themes == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Byte-identical copy check that can never be skipped (ThemeSchemaSyncTest skips when
       # packages/themes is absent; here it is always present).
       - name: resources/themes mirrors packages/themes
@@ -146,8 +146,8 @@ jobs:
           for e in registry.json fonts.json modern-commerce fixtures; do
             diff -r "packages/themes/$e" "apps/api/resources/themes/$e"
           done
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -195,7 +195,7 @@ jobs:
       QUEUE_CONNECTION: sync
       SESSION_DRIVER: array
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
@@ -208,7 +208,7 @@ jobs:
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -602,7 +602,7 @@ jobs:
       # that isn't running here. Empty URL = the job skips (RevalidateStorefront: "not_configured").
       STOREFRONT_REVALIDATE_URL: ''
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
@@ -612,7 +612,7 @@ jobs:
       - name: Composer cache dir
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -1001,7 +1001,7 @@ jobs:
       QUEUE_CONNECTION: sync
       SESSION_DRIVER: array
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
@@ -1012,7 +1012,7 @@ jobs:
       - name: Composer cache dir
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -1335,7 +1335,7 @@ jobs:
             echo "::warning::no 'checkout-perf' test yet: the §12 checkout p95 < 300 ms budget is not verified (QA phase-5a F-M3)"
           fi
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: perf-junit
           path: apps/api/build/*.xml
@@ -1401,7 +1401,7 @@ jobs:
       SESSION_DRIVER: array
       STOREFRONT_REVALIDATE_URL: ''
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
@@ -1412,7 +1412,7 @@ jobs:
       - name: Composer cache dir
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -1859,7 +1859,7 @@ jobs:
         if: matrix.part == 'core'
         run: '"$RUNNER_TEMP/run-group.sh" checkout-perf strict --group=checkout-perf'
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rls-junit-${{ matrix.part }}
           path: apps/api/build/*.xml
@@ -1871,15 +1871,15 @@ jobs:
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1   # v4.3.0; version from root package.json "packageManager"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115   # v4.3.0; version from root package.json "packageManager"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Next.js build cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/storefront/.next/cache
           key: next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/storefront/**/*.ts', 'apps/storefront/**/*.tsx') }}
@@ -1929,7 +1929,7 @@ jobs:
       GOTENBERG_USERNAME: ci
       GOTENBERG_PASSWORD: ci-gotenberg
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Service containers can't override the command, and basic auth needs --api-enable-basic-auth.
       - name: Start Gotenberg (pinned, basic auth)
         working-directory: .
@@ -1957,7 +1957,7 @@ jobs:
       - name: Composer cache dir
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -1994,7 +1994,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Pinned images from docker-compose.yml
         id: images
         run: |
@@ -2203,7 +2203,7 @@ jobs:
       # The network the lab's repository is on; restore-drill.sh never guesses one.
       DRILL_DOCKER_NETWORK: storeplix_default
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck infrastructure/backup/*.sh + tests
         working-directory: infrastructure/backup
         run: |
@@ -2313,7 +2313,7 @@ jobs:
         id: composer-cache
         working-directory: apps/api
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -2645,7 +2645,7 @@ jobs:
       STOREPLIX_OWNER_PASSWORD: ci-replica-owner-1a7c
       STOREPLIX_ADMIN_PASSWORD: ci-replica-admin-8f42
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck infrastructure/replica
         run: |
           shellcheck --version | head -2
@@ -2729,7 +2729,7 @@ jobs:
       SESSION_DRIVER: array
       STOREFRONT_REVALIDATE_URL: ''
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Start the replica profile (own primary + standby)
         working-directory: .
         run: docker compose --profile replica up -d --wait --wait-timeout 300 postgres-replica-primary postgres-replica
@@ -2757,7 +2757,7 @@ jobs:
       - name: Composer cache dir
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-${{ runner.os }}-${{ hashFiles('apps/api/composer.lock') }}
@@ -2822,7 +2822,7 @@ jobs:
       REDIS_CACHE_OPS_PASSWORD: ci-cache-ops-password-71d0e95f
       REDIS_CACHE_MAXMEMORY: 8mb
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck infrastructure/redis-cache
         run: shellcheck -x infrastructure/redis-cache/*.sh infrastructure/redis-cache/tests/*.sh
       - name: compose profile (storefront-cache) is isolated, 127.0.0.1 only, pinned image
@@ -2844,8 +2844,8 @@ jobs:
           COMPOSE: docker compose --profile storefront-cache
       # SF's shared-cache tests against this real, ACL'd Redis as the `storefront` user (the file skips without the URL,
       # so here a skip fails the job). Proves the handler's commands and key names fit the ACL.
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1   # v4.3.0; version from root package.json "packageManager"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115   # v4.3.0; version from root package.json "packageManager"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -2891,7 +2891,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck infrastructure/loadtest
         run: shellcheck -x infrastructure/loadtest/*.sh
       - name: compose profile (loadtest) is isolated, internal back end, fakes only, pinned images
@@ -2956,7 +2956,7 @@ jobs:
     env:
       COMPOSER_IMAGE: composer:2.11.1@sha256:8de2184c6de224f4689e8f80ed5f5edaf0030b6b8b7839a22a2bcb6722ac87d0
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Exceptions file (format, owner, reason, expiry <= 30 days)
         run: python3 .github/security/dependency-audit.py check-exceptions --exceptions .github/security/audit-exceptions.yml
       - name: composer audit --locked (apps/api)
@@ -2968,8 +2968,8 @@ jobs:
             -w /app -e COMPOSER_HOME=/tmp/composer "$COMPOSER_IMAGE" \
             composer audit --locked --format=json --abandoned=ignore --no-interaction > "$RUNNER_TEMP/composer-audit.json" || true
           echo "seconds=$(( $(date +%s) - t0 ))" >> "$GITHUB_OUTPUT"
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
       - name: pnpm audit (production only, and all) at the workspace root
@@ -2988,7 +2988,7 @@ jobs:
             --exceptions .github/security/audit-exceptions.yml --out "$RUNNER_TEMP/dependency-audit.json" \
             --run-id "${{ github.run_id }}" --commit "${{ github.sha }}" --summary "$GITHUB_STEP_SUMMARY"
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # Not `dependency-audit`: the API pulls that name from security-scheduled.yml only (P9D-24).
           name: dependency-audit-ci
@@ -3008,7 +3008,7 @@ jobs:
     env:
       GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: gitleaks git (commit range)
@@ -3042,7 +3042,7 @@ jobs:
     env:
       TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build storeplix-api (target app) and storeplix-postgres-backup
         run: |
           docker build --target app -t storeplix-api:ci apps/api
@@ -3053,7 +3053,7 @@ jobs:
           echo "expose_php=${v}"
           case "$v" in "''"|"'0'"|"'Off'"|"'off'") ;; *) echo "::error::expose_php must be Off (got ${v})"; exit 1 ;; esac
       - name: Trivy vulnerability DB cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/trivy-cache
           key: trivy-db-${{ github.run_id }}
@@ -3082,7 +3082,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Pinned images from docker-compose.yml
         id: images
         run: |
@@ -3103,9 +3103,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -3141,7 +3141,7 @@ jobs:
           CSP_SPA_REPORT: ${{ runner.temp }}/csp-spa-report.json
         run: node infrastructure/nginx/tests/csp-spa-smoke.mjs
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: csp-spa-report
           path: ${{ runner.temp }}/csp-spa-report.json
