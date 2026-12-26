@@ -8,10 +8,13 @@
 FROM php:8.4-fpm-alpine AS base
 
 # Phase 9d (P9D-9, CI image-scan): security fixes of the Alpine branch for packages already in the base image.
+# gd (JPEG/PNG/WebP) + exif: media/help/AI image processing (imagecreatefromstring, imagewebp, exif_read_data).
 RUN apk upgrade --no-cache \
-    && apk add --no-cache icu-libs libpq libzip postgresql-client \
+    && apk add --no-cache icu-libs libpq libzip postgresql-client libjpeg-turbo libpng libwebp freetype \
     && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS icu-dev postgresql-dev libzip-dev linux-headers \
-    && docker-php-ext-install -j"$(nproc)" pdo_pgsql pgsql intl zip bcmath opcache pcntl \
+        libjpeg-turbo-dev libpng-dev libwebp-dev freetype-dev \
+    && docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype \
+    && docker-php-ext-install -j"$(nproc)" pdo_pgsql pgsql intl zip bcmath opcache pcntl gd exif \
     && pecl install redis \
     && docker-php-ext-enable redis \
     && apk del .build-deps \
