@@ -174,7 +174,7 @@ class FindingsTest extends TestCase
         $f = $this->seedFindings();
         $sa = $this->staffUser(PlatformRole::SuperAdmin, ['name' => 'Rafi Ahmed', 'email' => 'rafi@example.com', 'phone' => '+8801711000000']);
         $owner = $this->staffUser(PlatformRole::Support, ['name' => 'Nadia Support']);
-        $this->patchFinding($sa, $f, ['status' => 'fixing', 'owner_id' => $owner->id, 'due_on' => '2026-12-10', 'note' => 'Nadia takes this one'])->assertOk()
+        $this->patchFinding($sa, $f, ['status' => 'fixing', 'owner_id' => $owner->id, 'due_on' => CarbonImmutable::now()->addDays(10)->toDateString(), 'note' => 'Nadia takes this one'])->assertOk()
             ->assertJsonPath('data.owner', ['id' => $owner->id, 'name' => 'Nadia Support'])
             ->assertJsonPath('data.history.1.kind', 'status')
             ->assertJsonPath('data.history.1.actor', ['id' => $sa->id, 'name' => 'Rafi Ahmed']);
